@@ -68,6 +68,7 @@ use App\Infrastructure\Adapter\In\Http\Middleware\CorsMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\JwtAuthMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\MustChangePasswordMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\RateLimitMiddleware;
+use App\Infrastructure\Adapter\In\Http\Middleware\RecaptchaMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\RoleMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\WarmUpServicesMiddleware;
 use App\Infrastructure\Adapter\Out\Notification\SmtpUserCredentialsMailer;
@@ -141,6 +142,9 @@ $captchaVerifier = $recaptchaEnabled
         expectedHostname: $recaptchaHostname === '' ? null : $recaptchaHostname,
     )
     : null;
+
+    // El mismo verificador protege la recuperacion de contrasena y el rastreo publico.
+$recaptchaMiddleware = $captchaVerifier === null ? null : new RecaptchaMiddleware($captchaVerifier);
 
 $loginAction = new LoginAction(
     new LoginService($userRepository, $tokenService, $catalogRepository, $captchaVerifier),
@@ -234,6 +238,7 @@ $registerAuthRoutes(
     $warmUpMiddleware,
     $googleLoginAction,
     $loginRateLimitMiddleware,
+    $recaptchaMiddleware,
 );
 
 $registerUserRoutes = require __DIR__ . '/../src/Infrastructure/Adapter/In/Http/Route/UserRoutes.php';
@@ -394,6 +399,7 @@ $registerTrackingRoutes(
         ),
         'tracking',
     ),
+    $recaptchaMiddleware,
 );
 
 // Cotizacion publica (cliente sin sesion): la sede de origen llega en el cuerpo y hay limite por IP.

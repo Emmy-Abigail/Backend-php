@@ -7,10 +7,12 @@ namespace Tests\Unit\Infrastructure\Adapter\In\Http\Route;
 use App\Application\Exception\PackageNotFound;
 use App\Application\Port\In\Tracking\GetTrackingResult;
 use App\Application\Port\In\Tracking\GetTrackingUseCase;
+use App\Application\Port\Out\Security\CaptchaVerifier;
 use App\Application\Port\Out\Security\RateLimitDecision;
 use App\Application\Port\Out\Security\RateLimiter;
 use App\Infrastructure\Adapter\In\Http\Action\Tracking\GetTrackingAction;
 use App\Infrastructure\Adapter\In\Http\Middleware\RateLimitMiddleware;
+use App\Infrastructure\Adapter\In\Http\Middleware\RecaptchaMiddleware;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Slim\App;
@@ -19,7 +21,7 @@ use Slim\Psr7\Factory\ServerRequestFactory;
 
 final class TrackingRoutesTest extends TestCase
 {
-    private function app(GetTrackingUseCase $useCase, ?RateLimiter $limiter = null): App
+    private function app(GetTrackingUseCase $useCase, ?RateLimiter $limiter = null, ?RecaptchaMiddleware $recaptcha = null): App
     {
         if ($limiter === null) {
             $limiter = $this->createStub(RateLimiter::class);
@@ -27,7 +29,7 @@ final class TrackingRoutesTest extends TestCase
         }
         $app = AppFactory::create();
         $register = require __DIR__ . '/../../../../../../../src/Infrastructure/Adapter/In/Http/Route/TrackingRoutes.php';
-        $register($app, new GetTrackingAction($useCase), new RateLimitMiddleware($limiter, 'tracking'));
+        $register($app, new GetTrackingAction($useCase), new RateLimitMiddleware($limiter, 'tracking'), $recaptcha);
 
         return $app;
     }
@@ -120,5 +122,32 @@ final class TrackingRoutesTest extends TestCase
 
         $request = $this->request('AB23456789')->withHeader('X-Forwarded-For', '10.0.0.1');
         self::assertSame(200, $this->app($useCase, $limiter)->handle($request)->getStatusCode());
+    }
+
+    public function test_con_recaptcha_activo_el_rastreo_exige_el_token_en_la_cabecera(): void
+    {
+        $verifier = $this->createStub(CaptchaVerifier::class);
+        $verifier->method('verify')->willReturnCallback(static fn (string $token): bool => $token === 'token-ok');
+        $useCase = $this->createMock(GetTrackingUseCase::class);
+        $useCase->expects($this->once())->method('execute')->willReturn(new GetTrackingResult(['tracking_id' => 'AB23456789']));
+        $app = $this->app($useCase, null, new RecaptchaMiddleware($verifier));
+
+        $sinToken = $app->handle($this->request('AB23456789'));
+        self::assertSame(422, $sinToken->getStatusCode());
+        self::assertSame('captcha_invalido', json_decode((string) $sinToken->getBody(), true)['error']);
+        self::assertSame(200, $app->handle($this->request('AB23456789')->withHeader('X-Recaptcha-Token', 'token-ok'))->getStatusCode());
+    }
+
+    public function test_con_recaptcha_activo_el_limite_se_aplica_antes_de_consultar_a_google(): void
+    {
+        $limiter = $this->createStub(RateLimiter::class);
+        $limiter->method('hit')->willReturn(new RateLimitDecision(false, 30, 0, 17));
+        $verifier = $this->createMock(CaptchaVerifier::class);
+        $verifier->expects($this->never())->method('verify');
+
+        $request = $this->request('AB23456789')->withHeader('X-Recaptcha-Token', 'token-ok');
+        $response = $this->app($this->createStub(GetTrackingUseCase::class), $limiter, new RecaptchaMiddleware($verifier))->handle($request);
+
+        self::assertSame(429, $response->getStatusCode());
     }
 }

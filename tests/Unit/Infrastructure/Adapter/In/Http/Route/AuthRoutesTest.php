@@ -14,6 +14,7 @@ use App\Application\Port\In\Auth\ConfirmPasswordResetUseCase;
 use App\Application\Port\In\Auth\GoogleLoginUseCase;
 use App\Application\Port\In\Auth\LoginUseCase;
 use App\Application\Port\In\Auth\RequestPasswordResetUseCase;
+use App\Application\Port\Out\Security\CaptchaVerifier;
 use App\Infrastructure\Adapter\In\Http\Action\Auth\ChangePasswordAction;
 use App\Infrastructure\Adapter\In\Http\Action\Auth\ConfirmPasswordResetAction;
 use App\Infrastructure\Adapter\In\Http\Action\Auth\GoogleLoginAction;
@@ -23,6 +24,7 @@ use App\Infrastructure\Adapter\In\Http\Action\Auth\RequestPasswordResetAction;
 use App\Infrastructure\Adapter\In\Http\Action\Auth\SessionStatusAction;
 use App\Infrastructure\Adapter\In\Http\Middleware\JwtAuthMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\RateLimitMiddleware;
+use App\Infrastructure\Adapter\In\Http\Middleware\RecaptchaMiddleware;
 use App\Infrastructure\Adapter\In\Http\Middleware\WarmUpServicesMiddleware;
 use App\Infrastructure\Adapter\Out\Http\HttpTransport;
 use App\Infrastructure\Adapter\Out\Security\FileRateLimiter;
@@ -135,6 +137,32 @@ final class AuthRoutesTest extends TestCase
         }
     }
 
+    #[Test]
+    public function con_recaptcha_activo_la_recuperacion_exige_el_token(): void
+    {
+        $verifier = $this->createStub(CaptchaVerifier::class);
+        $verifier->method('verify')->willReturnCallback(static fn (string $token): bool => $token === 'token-ok');
+        $app = $this->app($this->createStub(AuthenticateTokenUseCase::class), recaptcha: new RecaptchaMiddleware($verifier));
+
+        self::assertSame(422, $app->handle($this->resetRequest(['correo' => 'ana@riva.pe']))->getStatusCode());
+        self::assertSame(422, $app->handle($this->resetRequest(['correo' => 'ana@riva.pe', 'recaptcha_token' => 'inventado']))->getStatusCode());
+        self::assertSame(202, $app->handle($this->resetRequest(['correo' => 'ana@riva.pe', 'recaptcha_token' => 'token-ok']))->getStatusCode());
+    }
+
+    #[Test]
+    public function con_recaptcha_apagado_la_recuperacion_no_pide_token(): void
+    {
+        $app = $this->app($this->createStub(AuthenticateTokenUseCase::class));
+
+        self::assertSame(202, $app->handle($this->resetRequest(['correo' => 'ana@riva.pe']))->getStatusCode());
+    }
+
+    /** @param array<string, string> $body */
+    private function resetRequest(array $body): \Psr\Http\Message\ServerRequestInterface
+    {
+        return (new ServerRequestFactory())->createServerRequest('POST', '/api/v1/auth/password-reset/request')->withParsedBody($body);
+    }
+
     private function googleAction(): GoogleLoginAction
     {
         $googleLogin = $this->createStub(GoogleLoginUseCase::class);
@@ -177,6 +205,7 @@ final class AuthRoutesTest extends TestCase
         ?RateLimitMiddleware $loginRateLimit = null,
         ?LoginUseCase $login = null,
         ?WarmUpServicesMiddleware $warmUp = null,
+        ?RecaptchaMiddleware $recaptcha = null,
     ): \Slim\App
     {
         $app = AppFactory::create();
@@ -193,6 +222,7 @@ final class AuthRoutesTest extends TestCase
             $warmUp,
             $googleLoginAction,
             $loginRateLimit,
+            $recaptcha,
         );
 
         return $app;
