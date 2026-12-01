@@ -133,6 +133,9 @@ final class RetryAddressCorrectionFlowTest extends TestCase
             'fuera de Lima' => [['direccion' => ['lat' => 50.69, 'lng' => 4.05]], 'direccion.lat'],
             'coordenada sola' => [['direccion' => ['lat' => -12.05]], 'direccion.coordenadas'],
             'coordenada texto' => [['direccion' => ['lat' => '-12.05', 'lng' => -77.03]], 'direccion.lat'],
+            'via solo guiones' => [['direccion' => ['nombre_via' => '--', 'lat' => -12.05, 'lng' => -77.03]], 'direccion.nombre_via'],
+            'via muy corta' => [['direccion' => ['nombre_via' => 'Av', 'lat' => -12.05, 'lng' => -77.03]], 'direccion.nombre_via'],
+            'nueva direccion sin punto en el mapa' => [['direccion' => ['nombre_via' => 'Nueva']], 'direccion.coordenadas'],
         ];
     }
 
@@ -156,13 +159,22 @@ final class RetryAddressCorrectionFlowTest extends TestCase
         self::assertSame(201, $this->call(register: $register)->getStatusCode());
     }
 
-    public function test_cambiar_solo_la_via_sin_nuevo_punto_no_reutiliza_coordenadas_erroneas(): void
+    public function test_cambiar_la_via_sin_marcar_el_mapa_no_reasigna(): void
+    {
+        $register = $this->createMock(RegisterPackageUseCase::class);
+        $register->expects($this->never())->method('execute');
+        $response = $this->call(['direccion' => ['nombre_via' => 'Nueva']], $register);
+        self::assertSame(422, $response->getStatusCode());
+        self::assertArrayHasKey('direccion.coordenadas', json_decode((string) $response->getBody(), true)['campos']);
+    }
+
+    public function test_cambiar_la_via_con_el_nuevo_punto_del_mapa_reasigna_con_ese_punto(): void
     {
         $register = $this->createMock(RegisterPackageUseCase::class);
         $register->expects($this->once())->method('execute')
-            ->with($this->callback(static fn (RegisterPackageCommand $c): bool => $c->details->address['nombre_via'] === 'Nueva' && $c->details->address['lat'] === null && $c->details->address['lng'] === null))
+            ->with($this->callback(static fn (RegisterPackageCommand $c): bool => $c->details->address['nombre_via'] === 'Nueva' && $c->details->address['lat'] === '-12.120000' && $c->details->address['lng'] === '-77.030000'))
             ->willReturn($this->newPackage());
-        self::assertSame(201, $this->call(['direccion' => ['nombre_via' => 'Nueva']], $register)->getStatusCode());
+        self::assertSame(201, $this->call(['direccion' => ['nombre_via' => 'Nueva', 'lat' => -12.12, 'lng' => -77.03]], $register)->getStatusCode());
     }
 
     public function test_si_falla_la_reasignacion_no_guarda_la_direccion_en_el_paquete_original(): void
@@ -170,7 +182,7 @@ final class RetryAddressCorrectionFlowTest extends TestCase
         $before = $this->snapshot();
         $register = $this->createMock(RegisterPackageUseCase::class);
         $register->expects($this->once())->method('execute')->willThrowException(new PricingUnavailable());
-        $response = $this->call(['direccion' => ['numero' => '5']], $register);
+        $response = $this->call(['direccion' => ['numero' => '5', 'lat' => -12.05, 'lng' => -77.03]], $register);
         self::assertSame(503, $response->getStatusCode());
         self::assertEquals($before, $this->snapshot());
     }

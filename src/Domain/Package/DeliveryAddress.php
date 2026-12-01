@@ -37,6 +37,10 @@ final class DeliveryAddress
             }
             $address[$field] = $value;
         }
+
+        if (!isset($errors['direccion.nombre_via']) && !self::isValidStreetName($address['nombre_via'] ?? '')) {
+            $errors['direccion.nombre_via'] = 'Ingresa un nombre de via valido (minimo 3 caracteres, no solo simbolos)';
+        }
         if (!preg_match('/^[0-9]{6}$/D', $address['ubigeo_distrito'] ?? '')) {
             $errors['direccion.ubigeo_distrito'] = 'Debe ser un UBIGEO de 6 digitos';
         }
@@ -81,7 +85,9 @@ final class DeliveryAddress
             throw new InvalidPackageData($errors);
         }
 
-        // Una ubicacion anterior no debe sobrevivir a una direccion fisica distinta.
+        // Igual que en el registro: si cambia la direccion fisica, hay que marcar el nuevo punto en el mapa.
+        // (Antes se borraba el punto viejo y se aceptaba la direccion sin ubicacion.)
+        $needsNewPoint = false;
         if (!array_key_exists('lat', $changes)) {
             foreach (['ubigeo_distrito', 'tipo_via', 'nombre_via', 'numero', 'manzana', 'lote'] as $field) {
                 $newValue = $changes[$field] ?? null;
@@ -95,12 +101,34 @@ final class DeliveryAddress
                     $oldValue = $oldValue === '' ? null : $oldValue;
                 }
                 if (array_key_exists($field, $changes) && $newValue !== $oldValue) {
-                    $current['lat'] = $current['lng'] = null;
+                    $needsNewPoint = true;
                     break;
                 }
             }
         }
 
-        return self::fromArray(array_replace($current, $changes));
+        $address = [];
+        try {
+            $address = self::fromArray(array_replace($current, $changes));
+        } catch (InvalidPackageData $exception) {
+            $errors = $exception->errors;
+        }
+        if ($needsNewPoint) {
+            $errors['direccion.coordenadas'] = 'Marca en el mapa el punto exacto de la nueva direccion (lat y lng)';
+        }
+        if ($errors !== []) {
+            throw new InvalidPackageData($errors);
+        }
+
+        return $address;
+    }
+
+    /** Misma regla que el formulario de registro: 3+ caracteres, no solo simbolos y al menos 2 letras o numeros. */
+    private static function isValidStreetName(string $name): bool
+    {
+        $name = trim($name);
+
+        return mb_strlen($name) >= 3
+            && preg_match_all('/[\p{L}\p{N}]/u', $name) >= 2;
     }
 }
