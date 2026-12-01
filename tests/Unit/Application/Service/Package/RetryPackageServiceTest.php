@@ -87,7 +87,7 @@ final class RetryPackageServiceTest extends TestCase
             ->willReturn($this->newPackage());
 
         $this->service($this->source(), $register)->execute(new RetryPackageCommand($this->operator(), 7, [
-            'direccion' => ['nombre_via' => 'Larco', 'numero' => '456'],
+            'direccion' => ['nombre_via' => 'Larco', 'numero' => '456', 'lat' => -12.12, 'lng' => -77.03],
             'destinatario' => ['celular' => '+51 998 877 665'],
         ]));
     }
@@ -102,11 +102,21 @@ final class RetryPackageServiceTest extends TestCase
         }
     }
 
+    public function test_cambiar_la_direccion_sin_marcar_el_mapa_se_rechaza(): void
+    {
+        try {
+            $this->service($this->source())->execute(new RetryPackageCommand($this->operator(), 7, ['direccion' => ['numero' => '999']]));
+            self::fail('Debio pedir el punto en el mapa');
+        } catch (InvalidPackageData $exception) {
+            self::assertArrayHasKey('direccion.coordenadas', $exception->errors);
+        }
+    }
+
     public static function retryCoordinates(): array
     {
         return [
             'conserva punto corregido' => [[], '-12.046597', '-77.032719'],
-            'descarta punto al cambiar direccion sin coordenadas' => [['direccion' => ['numero' => '999']], null, null],
+            'cambia direccion con su nuevo punto' => [['direccion' => ['numero' => '999', 'lat' => -12.12, 'lng' => -77.03]], '-12.120000', '-77.030000'],
             'sustituye punto' => [['direccion' => ['lat' => -12.12, 'lng' => -77.03]], '-12.120000', '-77.030000'],
         ];
     }
