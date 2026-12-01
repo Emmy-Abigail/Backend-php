@@ -39,7 +39,7 @@ final class DeliveryAddress
         }
 
         if (!isset($errors['direccion.nombre_via']) && !self::isValidStreetName($address['nombre_via'] ?? '')) {
-            $errors['direccion.nombre_via'] = 'Ingresa un nombre de via valido (minimo 3 caracteres, no solo simbolos';
+            $errors['direccion.nombre_via'] = 'Ingresa un nombre de via valido (minimo 3 caracteres, no solo simbolos)';
         }
         if (!preg_match('/^[0-9]{6}$/D', $address['ubigeo_distrito'] ?? '')) {
             $errors['direccion.ubigeo_distrito'] = 'Debe ser un UBIGEO de 6 digitos';
