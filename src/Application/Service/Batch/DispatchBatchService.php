@@ -12,9 +12,12 @@ use App\Application\Port\In\Batch\DispatchBatchCommand;
 use App\Application\Port\In\Batch\DispatchBatchResult;
 use App\Application\Port\In\Batch\DispatchBatchUseCase;
 use App\Application\Port\Out\Batch\BatchDispatchRepository;
+use App\Application\Port\Out\Batch\DispatchRecipientRepository;
 use App\Application\Port\Out\Batch\DispatchSnapshot;
+use App\Application\Port\Out\Notification\DispatchNoticeMailer;
 use App\Application\Port\Out\Route\RouteOptimizerGateway;
 use App\Application\Port\Out\Route\RouteStop;
+use Throwable;
 
 final readonly class DispatchBatchService implements DispatchBatchUseCase
 {
@@ -23,6 +26,8 @@ final readonly class DispatchBatchService implements DispatchBatchUseCase
     public function __construct(
         private BatchDispatchRepository $repository,
         private RouteOptimizerGateway $routes,
+        private ?DispatchRecipientRepository $recipients = null,
+        private ?DispatchNoticeMailer $mailer = null,
     ) {
     }
 
@@ -47,6 +52,8 @@ final readonly class DispatchBatchService implements DispatchBatchUseCase
 
             try {
                 $result = $this->repository->dispatch($command, $snapshot, $order);
+                // El despacho ya quedo guardado: recien ahora se avisa a los destinatarios.
+                $this->notifyRecipients($result->batchId, $result->code);
 
                 return $optimized ? $result : $result->withoutOptimizedRoute();
             } catch (DispatchSnapshotChanged) {
@@ -56,6 +63,29 @@ final readonly class DispatchBatchService implements DispatchBatchUseCase
         }
 
         throw new DispatchSnapshotChanged('El lote cambió durante el despacho; inténtalo de nuevo');
+    }
+
+    /**
+     * Epica 4: al despachar, cada destinatario con correo recibe su codigo de seguimiento.
+     * Un fallo del correo nunca revierte ni bloquea el despacho.
+     */
+    private function notifyRecipients(int $batchId, string $batchCode): void
+    {
+        if ($this->recipients === null || $this->mailer === null) {
+            return;
+        }
+
+        try {
+            $recipients = $this->recipients->recipientsOf($batchId);
+            if ($recipients === []) {
+                return;
+            }
+            $sent = $this->mailer->sendDispatchNotices($recipients);
+            // Sin datos personales en el log: solo el lote y los totales.
+            error_log(sprintf('Aviso de despacho del lote %s: %d de %d correos enviados', $batchCode, $sent, count($recipients)));
+        } catch (Throwable) {
+            error_log(sprintf('No se pudieron enviar los avisos de despacho del lote %s', $batchCode));
+        }
     }
 
     /**

@@ -6,12 +6,13 @@ namespace App\Infrastructure\Adapter\Out\Notification;
 
 use App\Application\Exception\EmailDeliveryFailed;
 use App\Application\Port\Out\Notification\PasswordResetMailer;
+use App\Application\Port\Out\Notification\DispatchNoticeMailer;
 use App\Application\Port\Out\Notification\TrackingCodeMailer;
 use App\Application\Port\Out\Notification\UserCredentialsMailer;
 use PHPMailer\PHPMailer\Exception;
 use PHPMailer\PHPMailer\PHPMailer;
 
-final readonly class SmtpUserCredentialsMailer implements UserCredentialsMailer, PasswordResetMailer, TrackingCodeMailer
+final readonly class SmtpUserCredentialsMailer implements UserCredentialsMailer, PasswordResetMailer, TrackingCodeMailer, DispatchNoticeMailer
 {
     public function __construct(
         private string $host,
@@ -110,6 +111,71 @@ final readonly class SmtpUserCredentialsMailer implements UserCredentialsMailer,
         } catch (Exception $exception) {
             throw new EmailDeliveryFailed('No fue posible enviar el código de seguimiento', 0, $exception);
         }
+    }
+
+    public function sendDispatchNotices(array $recipients): int
+    {
+        if ($recipients === []) {
+            return 0;
+        }
+
+        $trackingPage = $this->trackingPageUrl();
+        $sent = 0;
+        try {
+            $mailer = $this->createMailer();
+            // Una sola conexion para todo el lote: un despacho de 20 paquetes no abre 20 conexiones.
+            $mailer->SMTPKeepAlive = true;
+        } catch (Exception $exception) {
+            throw new EmailDeliveryFailed('No fue posible preparar los avisos de despacho', 0, $exception);
+        }
+
+        foreach ($recipients as $recipient) {
+            try {
+                $mailer->clearAddresses();
+                $mailer->addAddress($recipient['correo'], $recipient['nombres']);
+                $mailer->isHTML(true);
+                $mailer->Subject = 'Tu paquete RIVA fue despachado: ' . $recipient['tracking'];
+                $link = $trackingPage === null
+                    ? ''
+                    : sprintf('<p>Consulta su estado en <a href="%1$s">%1$s</a></p>', htmlspecialchars($trackingPage, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+                $mailer->Body = sprintf(
+                    '<p>Hola, %s:</p><p>Tu paquete ya fue despachado: tiene un conductor asignado y pronto saldrá a reparto.</p><p>Tu código de seguimiento es:</p><p><strong>%s</strong></p>%s',
+                    htmlspecialchars($recipient['nombres'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                    htmlspecialchars($recipient['tracking'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
+                    $link,
+                );
+                $mailer->AltBody = sprintf(
+                    "Hola, %s:\n\nTu paquete ya fue despachado: tiene un conductor asignado y pronto saldrá a reparto.\n\nTu código de seguimiento es: %s%s",
+                    $recipient['nombres'],
+                    $recipient['tracking'],
+                    $trackingPage === null ? '' : "\n\nConsulta su estado en {$trackingPage}",
+                );
+                $mailer->send();
+                $sent++;
+            } catch (Exception) {
+                // Un correo rechazado no impide avisar a los demas destinatarios del lote.
+                $mailer->getSMTPInstance()->reset();
+            }
+        }
+        $mailer->smtpClose();
+
+        return $sent;
+    }
+
+    /** La pagina publica de seguimiento esta en el mismo sitio que el enlace de recuperacion de contrasena. */
+    private function trackingPageUrl(): ?string
+    {
+        if ($this->passwordResetUrl === null || trim($this->passwordResetUrl) === '') {
+            return null;
+        }
+        $scheme = parse_url($this->passwordResetUrl, PHP_URL_SCHEME);
+        $host = parse_url($this->passwordResetUrl, PHP_URL_HOST);
+        if (!is_string($scheme) || !is_string($host)) {
+            return null;
+        }
+        $port = parse_url($this->passwordResetUrl, PHP_URL_PORT);
+
+        return sprintf('%s://%s%s/seguimiento', $scheme, $host, is_int($port) ? ':' . $port : '');
     }
 
     private function createMailer(): PHPMailer

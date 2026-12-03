@@ -12,12 +12,15 @@ use App\Application\Exception\RouteUnavailable;
 use App\Application\Exception\UserNotAllowed;
 use App\Application\Port\In\Batch\DispatchBatchCommand;
 use App\Application\Port\Out\Batch\BatchDispatchRepository;
+use App\Application\Port\Out\Batch\DispatchRecipientRepository;
 use App\Application\Port\Out\Batch\DispatchSnapshot;
+use App\Application\Port\Out\Notification\DispatchNoticeMailer;
 use App\Application\Port\Out\Route\RouteOptimizerGateway;
 use App\Application\Port\Out\Route\RouteStop;
 use App\Application\Service\Batch\DispatchBatchService;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Tests\Support\BatchFixture;
 
 require_once __DIR__ . '/../../../../Support/BatchFixture.php';
@@ -197,5 +200,80 @@ final class DispatchBatchServiceTest extends TestCase
                 self::addToAssertionCount(1);
             }
         }
+    }
+
+    #[Test]
+    public function al_despachar_avisa_por_correo_a_los_destinatarios_del_lote(): void
+    {
+        $repository = $this->createStub(BatchDispatchRepository::class);
+        $repository->method('snapshot')->willReturn($this->snapshot());
+        $repository->method('dispatch')->willReturn(BatchFixture::dispatchResult());
+        $routes = $this->createStub(RouteOptimizerGateway::class);
+        $routes->method('order')->willReturn([5003, 4991, 4990]);
+
+        $recipients = [
+            ['nombres' => 'Maria Quispe', 'correo' => 'maria@example.com', 'tracking' => 'TRK5003'],
+            ['nombres' => 'Luis Rojas', 'correo' => 'luis@example.com', 'tracking' => 'TRK4991'],
+        ];
+        $recipientRepository = $this->createMock(DispatchRecipientRepository::class);
+        $recipientRepository->expects($this->once())->method('recipientsOf')->with(210)->willReturn($recipients);
+        $mailer = $this->createMock(DispatchNoticeMailer::class);
+        $mailer->expects($this->once())->method('sendDispatchNotices')->with($recipients)->willReturn(2);
+
+        $result = (new DispatchBatchService($repository, $routes, $recipientRepository, $mailer))->execute($this->command());
+
+        self::assertSame(210, $result->batchId);
+    }
+
+    #[Test]
+    public function si_el_correo_falla_el_despacho_igual_queda_hecho(): void
+    {
+        $repository = $this->createStub(BatchDispatchRepository::class);
+        $repository->method('snapshot')->willReturn($this->snapshot());
+        $repository->method('dispatch')->willReturn(BatchFixture::dispatchResult());
+        $routes = $this->createStub(RouteOptimizerGateway::class);
+        $routes->method('order')->willReturn([5003, 4991, 4990]);
+        $recipientRepository = $this->createStub(DispatchRecipientRepository::class);
+        $recipientRepository->method('recipientsOf')->willReturn([['nombres' => 'Maria', 'correo' => 'maria@example.com', 'tracking' => 'TRK5003']]);
+        $mailer = $this->createStub(DispatchNoticeMailer::class);
+        $mailer->method('sendDispatchNotices')->willThrowException(new RuntimeException('SMTP caido'));
+
+        $result = (new DispatchBatchService($repository, $routes, $recipientRepository, $mailer))->execute($this->command());
+
+        self::assertSame(210, $result->batchId);
+        self::assertTrue($result->optimizedRoute);
+    }
+
+    #[Test]
+    public function sin_destinatarios_con_correo_no_se_conecta_al_servidor_de_correo(): void
+    {
+        $repository = $this->createStub(BatchDispatchRepository::class);
+        $repository->method('snapshot')->willReturn($this->snapshot());
+        $repository->method('dispatch')->willReturn(BatchFixture::dispatchResult());
+        $routes = $this->createStub(RouteOptimizerGateway::class);
+        $routes->method('order')->willReturn([5003, 4991, 4990]);
+        $recipientRepository = $this->createStub(DispatchRecipientRepository::class);
+        $recipientRepository->method('recipientsOf')->willReturn([]);
+        $mailer = $this->createMock(DispatchNoticeMailer::class);
+        $mailer->expects($this->never())->method('sendDispatchNotices');
+
+        (new DispatchBatchService($repository, $routes, $recipientRepository, $mailer))->execute($this->command());
+    }
+
+    #[Test]
+    public function si_el_despacho_falla_no_se_envia_ningun_aviso(): void
+    {
+        $repository = $this->createStub(BatchDispatchRepository::class);
+        $repository->method('snapshot')->willReturn($this->snapshot());
+        $repository->method('dispatch')->willThrowException(new DriverNotAvailable('El conductor ya no está disponible'));
+        $routes = $this->createStub(RouteOptimizerGateway::class);
+        $routes->method('order')->willReturn([5003, 4991, 4990]);
+        $recipientRepository = $this->createMock(DispatchRecipientRepository::class);
+        $recipientRepository->expects($this->never())->method('recipientsOf');
+        $mailer = $this->createMock(DispatchNoticeMailer::class);
+        $mailer->expects($this->never())->method('sendDispatchNotices');
+
+        $this->expectException(DriverNotAvailable::class);
+        (new DispatchBatchService($repository, $routes, $recipientRepository, $mailer))->execute($this->command());
     }
 }
