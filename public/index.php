@@ -77,6 +77,7 @@ use App\Infrastructure\Adapter\Out\Geocoding\PhotonGeocodingGateway;
 use App\Infrastructure\Adapter\Out\Http\StreamHttpTransport;
 use App\Infrastructure\Adapter\Out\Persistence\MySQL\MySqlPackageQueryRepository;
 use App\Infrastructure\Adapter\Out\Persistence\MySQL\MySqlBatchDispatchRepository;
+use App\Infrastructure\Adapter\Out\Persistence\MySQL\MySqlDispatchRecipientRepository;
 use App\Infrastructure\Adapter\Out\Persistence\MySQL\MySqlDashboardReadRepository;
 use App\Infrastructure\Adapter\Out\Persistence\MySQL\MySqlBatchReadRepository;
 use App\Infrastructure\Adapter\Out\Persistence\MySQL\MySqlBatchRouteRepository;
@@ -343,6 +344,9 @@ $dispatchBatchAction = new DispatchBatchAction(new DispatchBatchService(
         $_ENV['ROUTE_API_KEY'] ?? $_ENV['ASSIGNMENT_API_KEY'] ?? '',
         (float) ($_ENV['ROUTE_TIMEOUT_SECONDS'] ?? $_ENV['ASSIGNMENT_TIMEOUT_SECONDS'] ?? 3),
     ),
+    // Epica 4: aviso por correo con el codigo de seguimiento al despachar.
+    new MySqlDispatchRecipientRepository(Capsule::connection()),
+    $mailer,
 ));
 $registerBatchRoutes = require __DIR__ . '/../src/Infrastructure/Adapter/In/Http/Route/BatchRoutes.php';
 $registerBatchRoutes(
