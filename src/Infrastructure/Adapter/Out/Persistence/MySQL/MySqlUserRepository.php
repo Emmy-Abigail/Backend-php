@@ -195,6 +195,15 @@ final readonly class MySqlUserRepository implements UserRepository
             ]);
     }
 
+    public function hasPendingBatches(int $driverId): bool
+    {
+        return UserRecord::query()->getConnection()
+            ->table('lotes')
+            ->where('id_conductor', $driverId)
+            ->whereIn('estado', ['ASIGNADO', 'EN_RUTA'])
+            ->exists();
+    }
+
     public function deleteById(int $userId): void
     {
         UserRecord::query()->where('id', $userId)->delete();

@@ -45,4 +45,7 @@ interface UserRepository
     public function updatePassword(int $userId, string $newPasswordHash, bool $mustChangePassword = false): void;
 
     public function updateStatus(int $userId, bool $active): void;
+
+    /** true si el conductor tiene algún lote ASIGNADO o EN_RUTA (aún no cerrado). */
+    public function hasPendingBatches(int $driverId): bool;
 }
