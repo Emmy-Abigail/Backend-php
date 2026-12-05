@@ -6,6 +6,7 @@ namespace App\Infrastructure\Adapter\In\Http\Action\User;
 
 use App\Application\Exception\CannotDeactivateAdministrator;
 use App\Application\Exception\CannotDeactivateSelf;
+use App\Application\Exception\DriverHasPendingBatches;
 use App\Application\Exception\UserNotFound;
 use App\Application\Port\In\Auth\AuthenticatedUser;
 use App\Application\Port\In\User\ChangeUserStatusCommand;
@@ -72,6 +73,12 @@ final readonly class ChangeUserStatusAction
                 'message' => 'No puedes inhabilitar a un administrador',
                 'error' => 'inhabilitacion_admin_no_permitida',
             ], 403);
+        } catch (DriverHasPendingBatches) {
+            return $this->json($response, [
+                'message' => 'No puedes inhabilitar a este conductor: tiene lotes asignados o en ruta. '
+                    . 'Podrás hacerlo cuando todos sus lotes estén cerrados.',
+                'error' => 'conductor_con_lotes_pendientes',
+            ], 409);
         }
 
         return $this->json($response, [

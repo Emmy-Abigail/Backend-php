@@ -6,6 +6,7 @@ namespace Tests\Unit\Application\Service\User;
 
 use App\Application\Exception\CannotDeactivateAdministrator;
 use App\Application\Exception\CannotDeactivateSelf;
+use App\Application\Exception\DriverHasPendingBatches;
 use App\Application\Exception\UserNotFound;
 use App\Application\Port\In\User\ChangeUserStatusCommand;
 use App\Application\Port\Out\Persistence\UserRepository;
@@ -83,5 +84,43 @@ final class ChangeUserStatusServiceTest extends TestCase
         $service->execute(new ChangeUserStatusCommand(5, false, 1));
 
         self::assertTrue(true);
+    }
+
+    #[Test]
+    public function no_permite_desactivar_a_un_conductor_con_lotes_pendientes(): void
+    {
+        $repository = $this->createMock(UserRepository::class);
+        $repository->method('findById')
+            ->willReturn(new User(7, 'Conductor', 'conductor@empresa.com', 'hash', 'CONDUCTOR', true));
+        $repository->expects($this->once())->method('hasPendingBatches')->with(7)->willReturn(true);
+        $repository->expects($this->never())->method('updateStatus');
+
+        $this->expectException(DriverHasPendingBatches::class);
+
+        (new ChangeUserStatusService($repository))->execute(new ChangeUserStatusCommand(7, false, 1));
+    }
+
+    #[Test]
+    public function desactiva_a_un_conductor_sin_lotes_pendientes(): void
+    {
+        $repository = $this->createMock(UserRepository::class);
+        $repository->method('findById')
+            ->willReturn(new User(7, 'Conductor', 'conductor@empresa.com', 'hash', 'CONDUCTOR', true));
+        $repository->expects($this->once())->method('hasPendingBatches')->with(7)->willReturn(false);
+        $repository->expects($this->once())->method('updateStatus')->with(7, false);
+
+        (new ChangeUserStatusService($repository))->execute(new ChangeUserStatusCommand(7, false, 1));
+    }
+
+    #[Test]
+    public function reactivar_a_un_conductor_no_revisa_sus_lotes(): void
+    {
+        $repository = $this->createMock(UserRepository::class);
+        $repository->method('findById')
+            ->willReturn(new User(7, 'Conductor', 'conductor@empresa.com', 'hash', 'CONDUCTOR', false));
+        $repository->expects($this->never())->method('hasPendingBatches');
+        $repository->expects($this->once())->method('updateStatus')->with(7, true);
+
+        (new ChangeUserStatusService($repository))->execute(new ChangeUserStatusCommand(7, true, 1));
     }
 }
