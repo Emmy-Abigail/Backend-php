@@ -76,6 +76,7 @@ final readonly class MySqlBatchReadRepository implements BatchReadRepository
         $rows = $this->connection->table('paquetes as p')
             ->join('distritos as d', 'd.ubigeo', '=', 'p.ubigeo_destino')
             ->join('estados_paquete as e', 'e.id', '=', 'p.estado_actual_id')
+            ->join('clientes as c', 'c.id', '=', 'p.id_remitente')
             ->where('p.id_lote', $batchId)
             ->orderByRaw('p.orden_parada IS NULL')
             ->orderBy('p.orden_parada')
@@ -87,7 +88,9 @@ final readonly class MySqlBatchReadRepository implements BatchReadRepository
                 . 'GREATEST(p.largo_cm, p.ancho_cm, p.alto_cm) AS lado_mayor, p.fecha_ingreso, '
                 . 'p.destinatario_nombres, p.destinatario_dni, p.destinatario_celular, '
                 . 'p.tipo_via, p.nombre_via, p.numero, p.manzana, p.lote_predio, p.referencia, '
-                . 'p.destino_lat, p.destino_lng',
+                . 'p.destino_lat, p.destino_lng, '
+                . 'c.tipo_documento AS remitente_tipo_documento, c.numero_documento AS remitente_numero_documento, '
+                . 'c.nombres_razon_social AS remitente_nombres',
             )
             ->get();
 
@@ -117,6 +120,12 @@ final readonly class MySqlBatchReadRepository implements BatchReadRepository
                     'referencia' => $row->referencia === null ? null : (string) $row->referencia,
                 ],
                 Coordinates::toArray($row->destino_lat, $row->destino_lng),
+                [
+                    'nombres' => (string) $row->remitente_nombres,
+                    'dni' => (string) $row->remitente_numero_documento,
+                    'tipo_documento' => (string) $row->remitente_tipo_documento,
+                    'numero_documento' => (string) $row->remitente_numero_documento,
+                ],
             );
         }
 

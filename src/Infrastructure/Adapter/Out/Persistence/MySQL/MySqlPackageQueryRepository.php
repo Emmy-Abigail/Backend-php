@@ -60,6 +60,7 @@ final readonly class MySqlPackageQueryRepository implements PackageQueryReposito
         $total = (clone $query)->count();
 
         $rows = $query
+            ->join('clientes as c', 'c.id', '=', 'p.id_remitente')
             ->orderByDesc('p.fecha_ingreso')
             ->orderByDesc('p.id')
             ->forPage($page, $perPage)
@@ -67,6 +68,9 @@ final readonly class MySqlPackageQueryRepository implements PackageQueryReposito
                 'p.id',
                 'p.tracking_id',
                 'p.id_sede',
+                'c.tipo_documento as remitente_tipo_documento',
+                'c.numero_documento as remitente_numero_documento',
+                'c.nombres_razon_social as remitente_nombres',
                 'p.destinatario_nombres',
                 'p.destinatario_dni',
                 'p.ubigeo_destino',
@@ -87,6 +91,13 @@ final readonly class MySqlPackageQueryRepository implements PackageQueryReposito
                 'tracking_id' => $row->tracking_id,
                 // Necesario para el administrador, que puede ver paquetes de varias sedes en la misma lista.
                 'id_sede' => (int) $row->id_sede,
+                'remitente' => [
+                    'nombres' => $row->remitente_nombres,
+                    // "dni" lo pide el front; si el remitente es empresa, aquí va su RUC (ver tipo_documento).
+                    'dni' => $row->remitente_numero_documento,
+                    'tipo_documento' => $row->remitente_tipo_documento,
+                    'numero_documento' => $row->remitente_numero_documento,
+                ],
                 'destinatario' => [
                     'nombres' => $row->destinatario_nombres,
                     'dni' => $row->destinatario_dni,

@@ -75,6 +75,8 @@ final class BatchFixture
             new DateTimeImmutable('2026-10-21 13:05:00', new DateTimeZone('UTC')),
             ['nombres' => 'Rosa Diaz', 'dni' => '41234567', 'celular' => '912345678'],
             ['tipo_via' => 'Av.', 'nombre_via' => 'Los Robles', 'numero' => '123', 'manzana' => null, 'lote' => null, 'referencia' => 'Frente al parque'],
+            null,
+            ['nombres' => 'Comercial Lima SAC', 'dni' => '20123456789', 'tipo_documento' => 'RUC', 'numero_documento' => '20123456789'],
         );
     }
 
