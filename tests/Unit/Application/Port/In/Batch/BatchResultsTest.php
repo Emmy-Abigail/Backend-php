@@ -88,6 +88,11 @@ final class BatchResultsTest extends TestCase
 
         // El operador no recibe los datos personales del destinatario.
         self::assertArrayNotHasKey('destinatario', $data['paquetes'][0]);
+        // Del remitente solo recibe nombre y documento.
+        self::assertSame(
+            ['nombres' => 'Comercial Lima SAC', 'dni' => '20123456789', 'tipo_documento' => 'RUC', 'numero_documento' => '20123456789'],
+            $data['paquetes'][0]['remitente'],
+        );
         self::assertSame(['ubigeo' => '150122', 'nombre' => 'Miraflores'], $data['paquetes'][0]['distrito']);
         self::assertSame(30.0, $data['paquetes'][0]['lado_mayor_cm']);
         self::assertSame(
@@ -113,6 +118,8 @@ final class BatchResultsTest extends TestCase
         self::assertSame([1, 2], array_column($data['paradas'], 'orden'));
         self::assertSame(5003, $data['paradas'][0]['id_paquete']);
         self::assertSame('41234567', $data['paradas'][0]['destinatario']['dni']);
+        // El conductor no recibe datos del remitente.
+        self::assertArrayNotHasKey('remitente', $data['paradas'][0]);
         self::assertSame('Los Robles', $data['paradas'][0]['direccion']['nombre_via']);
         self::assertSame(2, $data['progreso']['por_estado']['ASIGNADO']);
     }

@@ -83,6 +83,16 @@ final class MySqlPackageQueryRepositoryTest extends TestCase
         self::assertSame(2, $data['meta']['total']);
     }
 
+    public function test_la_lista_incluye_nombre_y_documento_del_remitente(): void
+    {
+        $item = $this->search()['data'][0];
+
+        self::assertSame(
+            ['nombres' => 'Remitente', 'dni' => '12345678', 'tipo_documento' => 'DNI', 'numero_documento' => '12345678'],
+            $item['remitente'],
+        );
+    }
+
     public function test_aplica_por_separado_desde_y_hasta(): void
     {
         self::assertSame([4, 3, 2], array_column($this->search('2026-10-24')['data'], 'id'));

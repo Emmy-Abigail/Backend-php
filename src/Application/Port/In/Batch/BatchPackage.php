@@ -12,6 +12,7 @@ final readonly class BatchPackage
      * @param array{nombres: string, dni: string, celular: string} $recipient
      * @param array{tipo_via: string, nombre_via: string, numero: ?string, manzana: ?string, lote: ?string, referencia: ?string} $address
      * @param array{lat: float, lng: float}|null $coordinates
+     * @param array{nombres: string, dni: string, tipo_documento: string, numero_documento: string}|null $sender
      */
     public function __construct(
         public int $id,
@@ -26,6 +27,7 @@ final readonly class BatchPackage
         public array $recipient,
         public array $address,
         public ?array $coordinates = null,
+        public ?array $sender = null,
     ) {
     }
 
@@ -41,6 +43,8 @@ final readonly class BatchPackage
             'peso_kg' => (float) $this->weightKg,
             'lado_mayor_cm' => (float) $this->longestSideCm,
             'fecha_ingreso' => LimaTime::format($this->enteredAt),
+            // Solo nombre y documento del remitente: el operador ya los ve en la lista y el detalle del paquete.
+            'remitente' => $this->sender,
         ];
     }
 
