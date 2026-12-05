@@ -1,0 +1,3575 @@
+openapi: 3.0.3
+info:
+  title: Sistema de GestiÃ³n de EnvÃ­os API
+  version: 1.0.0
+  description: |
+    DocumentaciÃ³n de la API de RIVA - Sistema de GestiÃ³n de EnvÃ­os.
+    Arquitectura Hexagonal con PHP 8.4 y Slim Framework 4.
+
+    ## Convenciones de Respuestas de Error
+    Todas las respuestas de error siguen el contrato uniforme:
+    ```json
+    {
+      "message": "DescripciÃ³n legible del error",
+      "error": "codigo_error_en_snake_case"
+    }
+    ```
+servers:
+  - url: /
+    description: Servidor actual
+tags:
+  - name: Salud
+  - name: AutenticaciÃ³n
+  - name: Usuarios
+  - name: CatÃ¡logos
+  - name: Cotizaciones
+  - name: Paquetes
+  - name: Lotes
+  - name: Conductor
+  - name: Entregas
+  - name: Seguimiento
+  - name: Dashboard
+
+paths:
+  /health:
+    get:
+      tags: [Salud]
+      summary: VerificaciÃ³n de estado del servidor (Health Check)
+      responses:
+        '200':
+          description: Servidor en lÃ­nea y respondiendo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /api/v1/auth/login:
+    post:
+      tags: [AutenticaciÃ³n]
+      summary: Iniciar sesiÃ³n
+      description: |
+        Autentica al usuario con correo y contraseÃ±a.
+        Retorna el token JWT con expiraciÃ³n en zona horaria America/Lima (-05:00).
+        Para usuarios con rol OPERADOR se incluye el objeto sede {id, nombre}.
+
+        reCAPTCHA v2: si el servidor tiene RECAPTCHA_ENABLED=true, el campo recaptcha_token es
+        obligatorio y se valida con Google antes de revisar la contraseña. Con RECAPTCHA_ENABLED=false
+        (valor por defecto, pruebas locales y Postman) el campo se ignora.
+
+        Limite de intentos: 10 por minuto por correo e IP (`LOGIN_RATE_LIMIT_PER_MINUTE`). Al pasarlo responde 429
+        (`demasiadas_consultas`) con el encabezado `Retry-After`. Se aplica antes de verificar el reCAPTCHA.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Inicio de sesiÃ³n exitoso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: reCAPTCHA ausente o inválido (`captcha_invalido`). Solo con RECAPTCHA_ENABLED=true.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: La verificación reCAPTCHA no es válida. Vuelve a marcar la casilla.
+                error: captcha_invalido
+        '429':
+          description: Demasiados intentos con el mismo correo desde la misma IP (`demasiadas_consultas`).
+          headers:
+            Retry-After:
+              description: Segundos que faltan para poder intentar de nuevo
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: demasiadas_consultas
+                message: Demasiadas consultas. Intenta de nuevo en 30 segundos
+        '503':
+          description: Google no respondió al verificar el reCAPTCHA (`captcha_no_disponible`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No se pudo verificar el reCAPTCHA. Intenta de nuevo en unos segundos.
+                error: captcha_no_disponible
+
+  /api/v1/auth/google:
+    post:
+      tags: [Autenticación]
+      summary: Iniciar sesión con Google
+      description: |
+        Recibe el ID token que Google entrega al front al pulsar "Continuar con Google".
+        El backend valida la firma con las claves públicas de Google, el emisor, la audiencia
+        (GOOGLE_CLIENT_ID), la vigencia y que el correo esté verificado.
+
+        Solo entran usuarios que el administrador ya registró con ese mismo correo; no se crean
+        cuentas nuevas. La respuesta es idéntica a la de POST /api/v1/auth/login, incluido
+        debe_cambiar_password: si el usuario aún tiene la contraseña temporal, debe cambiarla
+        (PATCH /api/v1/auth/change-password, solo con password_nuevo).
+
+        No lleva reCAPTCHA. La ruta existe solo si el servidor tiene GOOGLE_CLIENT_ID configurado.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoogleLoginRequest'
+      responses:
+        '200':
+          description: Inicio de sesión exitoso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: |
+            `google_token_invalido`: token ausente, mal formado, vencido, de otra aplicación o con correo no verificado.
+            `cuenta_no_registrada`: el correo de Google no pertenece a un usuario activo de RIVA.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                tokenInvalido:
+                  value:
+                    message: El inicio de sesión con Google no es válido o expiró. Intenta de nuevo.
+                    error: google_token_invalido
+                cuentaNoRegistrada:
+                  value:
+                    message: Esta cuenta de Google no está registrada en RIVA. Pide al administrador que te registre con este correo.
+                    error: cuenta_no_registrada
+        '503':
+          description: No se pudieron obtener las claves públicas de Google (`google_no_disponible`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No se pudo verificar la cuenta de Google. Intenta de nuevo en unos segundos.
+                error: google_no_disponible
+
+  /api/v1/auth/me:
+    get:
+      tags: [AutenticaciÃ³n]
+      summary: Obtener perfil del usuario autenticado
+      description: Retorna la informaciÃ³n del usuario del token JWT activo.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Perfil de usuario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/session:
+    get:
+      tags: [Autenticación]
+      summary: Verificar que la sesión sigue vigente (polling)
+      description: Endpoint liviano para que el cliente consulte periódicamente. Responde 401 si el token expiró, es inválido o el usuario fue desactivado; en ese caso el cliente debe cerrar la sesión local.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Sesión vigente
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/change-password:
+    patch:
+      tags: [AutenticaciÃ³n]
+      summary: Cambiar contraseÃ±a
+      description: |
+        Permite al usuario cambiar su contraseÃ±a. 
+        PolÃ­tica de contraseÃ±a:
+        - Longitud entre 8 y 72 caracteres.
+        - Al menos una letra mayÃºscula.
+        - Al menos un nÃºmero.
+        - Al menos un sÃ­mbolo permitido (@, #, $, %, &).
+        
+        Al cambiarse la contraseÃ±a se actualiza password_changed_at en BD, 
+        se invalidan los tokens JWT anteriores y se devuelve un nuevo JWT activo.
+
+        El servicio consulta el estado actual del usuario en la base de datos.
+        Si debe_cambiar_password es true, solo se exige password_nuevo y se ignora
+        password_actual por completo, incluso si se incluye con un valor incorrecto.
+        Si debe_cambiar_password es false, password_actual es obligatoria y debe
+        coincidir con la almacenada. Un indicador enviado por el cliente no permite
+        omitir esta comprobacion. En ambos casos se verifica la nueva clave contra
+        el hash almacenado para impedir reutilizar la misma clave.
+        El cambio establece debe_cambiar_password en false. El frontend debe
+        reemplazar su JWT por el token devuelto en la respuesta.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+            examples:
+              primerCambio:
+                summary: Primer cambio obligatorio
+                value:
+                  password_nuevo: NuevaClaveSegura2026@
+              primerCambioCompatible:
+                summary: Compatibilidad con el frontend actual
+                value:
+                  password_actual: Temporal123!
+                  password_nuevo: NuevaClaveSegura2026@
+              cambioNormal:
+                summary: Cambio posterior con clave actual
+                value:
+                  password_actual: ClaveActual2026@
+                  password_nuevo: NuevaClaveSegura2026#
+      responses:
+        '200':
+          description: ContraseÃ±a actualizada exitosamente con nuevo JWT emitido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePasswordResponse'
+        '400':
+          description: Cuerpo invalido, password_nuevo ausente o invalida; en un cambio normal, password_actual ausente, invalida o incorrecta.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: La contraseÃ±a actual es incorrecta.
+                error: password_actual_incorrecta
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: Nueva contraseÃ±a no cumple la polÃ­tica
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: La nueva contraseÃ±a no cumple con los requisitos de seguridad.
+                error: password_invalida
+
+  /api/v1/auth/password-reset/request:
+    post:
+      tags: [AutenticaciÃ³n]
+      summary: Solicitar recuperaciÃ³n de contraseÃ±a
+      description: Genera un token de recuperaciÃ³n y lo envÃ­a por correo electrÃ³nico.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+      responses:
+        '202':
+          description: Solicitud recibida. Si el correo existe, se enviaron instrucciones.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/auth/password-reset/confirm:
+    post:
+      tags: [AutenticaciÃ³n]
+      summary: Confirmar restablecimiento de contraseÃ±a
+      description: Valida el token de recuperaciÃ³n y actualiza la contraseÃ±a del usuario.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetConfirmRequest'
+      responses:
+        '200':
+          description: ContraseÃ±a restablecida exitosamente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          description: Token invÃ¡lido, expirado o ya utilizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: El token de recuperaciÃ³n es invÃ¡lido o ha expirado.
+                error: token_invalido
+        '422':
+          description: La nueva contraseÃ±a no cumple los requisitos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: La contraseÃ±a no cumple los requisitos de seguridad.
+                error: password_invalida
+
+  /api/v1/users:
+    get:
+      tags: [Usuarios]
+      summary: Listar personal registrado
+      description: |
+        Requiere rol ADMINISTRADOR.
+        Si el usuario tiene debe_cambiar_password = true, el acceso a este endpoint
+        es bloqueado por MustChangePasswordMiddleware con error 403.
+        Retorna la lista completa de usuarios incluyendo sede y tipo de vehÃ­culo.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Lista de personal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Rol insuficiente o cambio de contraseÃ±a obligatorio pendiente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: Debe cambiar su contraseÃ±a antes de continuar
+                error: cambio_password_requerido
+
+    post:
+      tags: [Usuarios]
+      summary: Crear usuario
+      description: |
+        Requiere rol ADMINISTRADOR.
+        Genera una contraseÃ±a temporal segura de 12 caracteres y la envÃ­a por correo electrÃ³nico.
+        Si el envÃ­o SMTP falla, el usuario se crea igualmente (retorna correo_enviado: false).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Usuario creado exitosamente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateUserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Correo electrÃ³nico o DNI ya registrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: Ya existe un usuario con ese correo electrÃ³nico.
+                error: correo_duplicado
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/users/{id}/status:
+    patch:
+      tags: [Usuarios]
+      summary: Cambiar estado activo/inactivo de un usuario
+      description: |
+        Requiere rol ADMINISTRADOR.
+        Permite activar o desactivar una cuenta de usuario.
+        Reglas de seguridad:
+        - Un administrador NO puede desactivar su propia cuenta.
+        - NO se permite desactivar cuentas con rol ADMINISTRADOR.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: ID del usuario
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeUserStatusRequest'
+      responses:
+        '200':
+          description: Estado del usuario actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangeUserStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Intento de desactivar la propia cuenta o a otro administrador
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No puedes desactivar tu propia cuenta de usuario.
+                error: no_se_puede_desactivar_a_si_mismo
+        '404':
+          description: Usuario no encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: Usuario no encontrado.
+                error: usuario_no_encontrado
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/geography:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [CatÃ¡logos]
+      summary: Obtener catÃ¡logo de geografÃ­a (Departamentos, Provincias y Distritos)
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '200':
+          description: Estructura geogrÃ¡fica
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  departamentos:
+                    type: array
+                    items:
+                      type: object
+
+  /api/v1/sedes:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [CatÃ¡logos]
+      summary: Listar sedes operativas activas
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '200':
+          description: Lista de sedes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        nombre:
+                          type: string
+                        direccion:
+                          type: string
+                        departamento:
+                          type: string
+                        provincia:
+                          type: string
+                        distrito:
+                          type: string
+                        ubigeo:
+                          type: string
+                        latitud:
+                          type: number
+                        longitud:
+                          type: number
+                        activo:
+                          type: boolean
+
+  /api/v1/vehicle-types:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [CatÃ¡logos]
+      summary: Listar tipos de vehÃ­culos
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '200':
+          description: Lista de tipos de vehÃ­culos con capacidades
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        nombre:
+                          type: string
+                        capacidad_peso_kg:
+                          type: number
+                        capacidad_volumen_m3:
+                          type: number
+                        activo:
+                          type: boolean
+
+  /api/v1/failure-reasons:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [CatÃ¡logos]
+      summary: Listar motivos de fallos de entrega
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '200':
+          description: Lista de motivos de fallo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        codigo:
+                          type: string
+                        descripcion:
+                          type: string
+
+  /api/v1/catalogs:
+    get:
+      security:
+        - bearerAuth: []
+      tags: [CatÃ¡logos]
+      summary: Obtener en una sola llamada los catálogos del registro de paquetes
+      description: Reúne los distritos (lista plana, sin anidar por departamento y provincia), los tipos de vehículo y los motivos de fallo. Reutiliza los mismos servicios que /geography, /vehicle-types y /failure-reasons.
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '200':
+          description: Catálogos agrupados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      distritos:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            ubigeo:
+                              type: string
+                              example: '150122'
+                            ubigeo_provincia:
+                              type: string
+                            id_zona:
+                              type: integer
+                            nombre_oficial:
+                              type: string
+                            nombre_mostrado:
+                              type: string
+                            lat:
+                              type: number
+                            lng:
+                              type: number
+                            activo:
+                              type: boolean
+                      vehiculos:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                            codigo:
+                              type: string
+                            nombre:
+                              type: string
+                            nivel:
+                              type: integer
+                            peso_max_total_kg:
+                              type: number
+                            lado_max_cm:
+                              type: number
+                            max_paquetes:
+                              type: integer
+                      motivos_fallo:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                            codigo:
+                              type: string
+                            nombre:
+                              type: string
+  /api/v1/quotes:
+    post:
+      tags: [Cotizaciones]
+      summary: Cotizar un envio sin guardarlo
+      description: |
+        Requiere rol OPERADOR. Calcula el precio de un envio antes de registrarlo y no guarda nada.
+        El origen es la sede del operador autenticado: sale de la sesion y no del cuerpo.
+
+        Formula:
+        - peso volumetrico = largo x ancho x alto / 5000
+        - peso facturable = el mayor entre el peso real y el volumetrico
+        - monto = peso facturable x tarifa base por kg x factor de zona, redondeado a 2 decimales (half-up)
+
+        Factor de zona: misma zona 1.0; Centro con cualquier otra 1.2; entre zonas perifericas 1.5.
+        Limites: peso de 0.1 a 50 kg (hasta 2 decimales) y cada lado de 10 a 150 cm (hasta 1 decimal).
+        Valida las mismas medidas que el registro de paquetes, sin redondear la entrada.
+        Los ceros finales no cuentan como precision adicional; los excesos de limites o precision responden 422.
+        La tarifa base es la fila de `tarifas` con la vigencia mas reciente.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuoteRequest'
+            example:
+              ubigeo_destino: "150140"
+              peso_kg: 25
+              largo_cm: 12
+              ancho_cm: 30
+              alto_cm: 20
+      responses:
+        '200':
+          description: Cotizacion calculada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          description: No hay una tarifa base vigente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No hay una tarifa base vigente
+                error: tarifa_no_configurada
+
+  /api/v1/public/quotes:
+    post:
+      tags: [Cotizaciones]
+      summary: Cotizar un envio sin iniciar sesion (cliente)
+      description: |
+        Publico: no requiere token ni rol. Es la cotizacion de la pantalla /cotizar para el cliente.
+        Usa exactamente la misma formula, validaciones y respuesta que `POST /api/v1/quotes`.
+        La diferencia es el origen: como no hay sesion, el cliente elige la sede donde dejara su paquete
+        y la envia en `id_sede` (debe existir y estar activa; ver `GET /api/v1/public/sedes`).
+        Tiene limite de consultas por IP y por minuto (`PUBLIC_RATE_LIMIT_PER_MINUTE`, 60 por defecto),
+        compartido con `GET /api/v1/public/sedes` y `GET /api/v1/public/geography`.
+        No guarda nada. `POST /api/v1/quotes` sigue protegido (JWT, rol OPERADOR).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicQuoteRequest'
+            example:
+              id_sede: 1
+              ubigeo_destino: "150140"
+              peso_kg: 25
+              largo_cm: 12
+              ancho_cm: 30
+              alto_cm: 20
+      responses:
+        '200':
+          description: Cotizacion calculada (misma respuesta que POST /api/v1/quotes)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          description: |
+            Datos invalidos. Codigos de `error`: `campo_obligatorio` (falta id_sede o una medida),
+            `campo_invalido` (formato o limites) y `referencia_invalida` (sede inexistente o inactiva, o distrito inexistente).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: La sede de origen no existe o no esta activa
+                error: referencia_invalida
+        '429':
+          description: Demasiadas consultas desde la misma IP
+          headers:
+            Retry-After:
+              description: Segundos que faltan para poder consultar de nuevo
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: demasiadas_consultas
+                message: Demasiadas consultas. Intenta de nuevo en 30 segundos
+        '503':
+          description: No hay una tarifa base vigente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No hay una tarifa base vigente
+                error: tarifa_no_configurada
+
+  /api/v1/public/sedes:
+    get:
+      tags: [Cotizaciones]
+      summary: Listar las sedes activas (sin iniciar sesion)
+      description: |
+        Publico, para llenar el combo "Sede donde dejaras tu paquete" de la cotizacion.
+        Mismo formato que `GET /api/v1/sedes` pero solo con las sedes activas.
+        Mismo limite de consultas por IP que `POST /api/v1/public/quotes`.
+      security: []
+      responses:
+        '200':
+          description: Sedes activas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        nombre:
+                          type: string
+                        direccion:
+                          type: string
+                        distrito:
+                          type: string
+                        ubigeo_distrito:
+                          type: string
+                        zona:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                            codigo:
+                              type: string
+                            nombre:
+                              type: string
+                        activa:
+                          type: boolean
+        '429':
+          description: Demasiadas consultas desde la misma IP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/public/geography:
+    get:
+      tags: [Cotizaciones]
+      summary: Obtener departamentos, provincias y distritos (sin iniciar sesion)
+      description: |
+        Publico, para llenar los combos del distrito de destino de la cotizacion.
+        Mismo contenido que `GET /api/v1/geography`. Se envia el `ubigeo` del distrito elegido en `ubigeo_destino`.
+        Mismo limite de consultas por IP que `POST /api/v1/public/quotes`.
+      security: []
+      responses:
+        '200':
+          description: Estructura geografica
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+        '429':
+          description: Demasiadas consultas desde la misma IP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/geocode/suggest:
+    get:
+      tags: [Direcciones]
+      summary: Sugerir direcciones mientras el operador escribe
+      description: |
+        Requiere rol OPERADOR. PHP consulta al proveedor de mapas (Photon, OpenStreetMap) y devuelve
+        hasta 5 direcciones de distritos con cobertura, listas para llenar el formulario de registro.
+        Si el operador escribio un numero de casa y el mapa no lo conoce, se conserva el numero escrito.
+        El front debe esperar unos 300 ms despues de la ultima tecla antes de llamar.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 100 }
+          example: av caminos del inca 1250
+      responses:
+        '200':
+          description: Sugerencias (puede ser una lista vacia)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AddressSuggestion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Busqueda de menos de 3 o mas de 100 caracteres (`busqueda_invalida`)
+        '503':
+          description: El proveedor de mapas no responde (`direcciones_no_disponible`); el operador completa a mano
+
+  /api/v1/geocode/reverse:
+    get:
+      tags: [Direcciones]
+      summary: Direccion del punto marcado en el mapa
+      description: |
+        Requiere rol OPERADOR. Devuelve los campos del formulario para el punto marcado.
+        `lat` y `lng` de la respuesta son los mismos que se enviaron (el punto exacto del operador).
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: lat, in: query, required: true, schema: { type: string }, example: '-12.1391' }
+        - { name: lng, in: query, required: true, schema: { type: string }, example: '-76.9937' }
+      responses:
+        '200':
+          description: Direccion encontrada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AddressSuggestion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No hay una direccion en un distrito con cobertura (`direccion_no_encontrada`)
+        '422':
+          description: Punto no numerico o fuera de Lima Metropolitana y Callao (`punto_invalido`)
+        '503':
+          description: El proveedor de mapas no responde (`direcciones_no_disponible`)
+
+  /api/v1/packages:
+    get:
+      tags: [Paquetes]
+      summary: Listar paquetes (operador su sede, administrador todas)
+      operationId: listPackages
+      description: |
+        OPERADOR con sede o ADMINISTRADOR, con el cambio inicial de password completado.
+        OPERADOR: siempre su sede, que sale de la sesion; id_sede se ignora.
+        ADMINISTRADOR: todas las sedes, o una sola con id_sede. Cada paquete indica su id_sede.
+        Ordena del ingreso mas reciente al mas antiguo.
+        Los filtros de fecha representan dias completos de America/Lima; la BD guarda UTC.
+        Las fechas de respuesta se devuelven en ISO 8601 con offset -05:00.
+        Los filtros deben ser textos simples; listas u objetos se rechazan con 422.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id_sede
+          in: query
+          required: false
+          description: Solo ADMINISTRADOR. Sin el parametro, todas las sedes. Entero mayor o igual a 1.
+          schema:
+            type: integer
+            minimum: 1
+        - name: q
+          in: query
+          description: Busca por inicio de tracking o DNI del destinatario, o por parte de su nombre. Maximo 100 caracteres.
+          schema:
+            type: string
+            example: '7123'
+        - name: estado
+          in: query
+          schema:
+            type: string
+            enum: [EN_ALMACEN, ASIGNADO, EN_RUTA, ENTREGADO, FALLIDO]
+        - name: desde
+          in: query
+          description: Fecha de ingreso desde (inclusive), AAAA-MM-DD en America/Lima.
+          schema:
+            type: string
+            format: date
+        - name: hasta
+          in: query
+          description: Fecha de ingreso hasta (inclusive), AAAA-MM-DD en America/Lima.
+          schema:
+            type: string
+            format: date
+        - name: page
+          in: query
+          description: Entero positivo; se rechaza con 422 si el desplazamiento calculado con per_page excede el rango entero.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Pagina de paquetes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        tracking_id:
+                          type: string
+                        id_sede:
+                          type: integer
+                          description: Sede del paquete (util para el administrador, que ve varias sedes).
+                        destinatario:
+                          type: object
+                          properties:
+                            nombres:
+                              type: string
+                            dni:
+                              type: string
+                        destino:
+                          type: object
+                          properties:
+                            ubigeo:
+                              type: string
+                            distrito:
+                              type: string
+                        peso_kg:
+                          type: number
+                        costo_estimado:
+                          type: string
+                          example: '15.50'
+                        estado:
+                          type: object
+                          properties:
+                            codigo:
+                              type: string
+                            nombre:
+                              type: string
+                        id_lote:
+                          type: integer
+                          nullable: true
+                        orden_parada:
+                          type: integer
+                          nullable: true
+                        fecha_ingreso:
+                          type: string
+                          format: date-time
+                          example: '2026-10-22T10:15:00-05:00'
+                  meta:
+                    type: object
+                    properties:
+                      page:
+                        type: integer
+                      per_page:
+                        type: integer
+                      total:
+                        type: integer
+                      total_pages:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    post:
+      tags: [Paquetes]
+      summary: Registrar paquete con asignacion automatica de lote
+      operationId: registerPackage
+      description: |
+        Solo OPERADOR con sede y cambio inicial de password completado.
+        La sede, tracking, estado, precio y lote los establece el backend.
+        Calcula el precio en PHP con la tarifa vigente y el mismo calculo de /quotes.
+        Solicita a Python la asignacion y guarda remitente, lote, paquete e historial
+        en una transaccion. No requiere llamar a /quotes antes del registro.
+        Si no hay tarifa vigente o falla Python, responde 503 sin guardado parcial.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterPackageRequest'
+      responses:
+        '201':
+          description: Registro atomico completado con precio real y lote asignado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterPackageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Conflicto de registros concurrentes; volver a intentar
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Campos invalidos o sede/distrito inexistente o inactivo; campos contiene los errores del formulario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: datos_invalidos
+                message: Revisa los campos del paquete
+                campos:
+                  peso_kg: Debe estar entre 0.1 y 50 kg
+        '503':
+          description: >
+            Tarifa ausente o invalida (sin guardado parcial). Si Python no responde, el paquete se registra
+            igual con el respaldo FIFO de PHP y la respuesta 201 trae asignacion_respaldo: true.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                cotizacionNoDisponible:
+                  value:
+                    error: cotizacion_no_disponible
+                    message: Servicio de cotizacion no disponible
+                asignacionNoDisponible:
+                  value:
+                    error: asignacion_no_disponible
+                    message: Servicio de asignacion no disponible
+
+  /api/v1/packages/{id}:
+    get:
+      tags: [Paquetes]
+      summary: Consultar el detalle e historial de un paquete
+      operationId: getPackage
+      description: |
+        OPERADOR: solo paquetes de su sede; ve el detalle completo.
+        ADMINISTRADOR: paquetes de cualquier sede, con el mismo detalle que el operador (solo consulta:
+        reasignar sigue siendo del operador). Lo usa, por ejemplo, el enlace desde los fallidos del dashboard.
+        CONDUCTOR: solo paquetes de un lote asignado a el en estado ASIGNADO o EN_RUTA;
+        no recibe remitente ni costo_estimado.
+        Todos deben haber completado el cambio inicial de password.
+        El historial va del cambio mas antiguo al mas reciente y no expone la ubicacion de la evidencia.
+        Incluye vehiculo (id, codigo y nombre) tomado del lote, incluso antes de asignar conductor.
+        Si un paquete no tiene lote, vehiculo es null. Las fechas usan ISO 8601 con offset -05:00.
+        requiere_corregir_direccion indica si Reasignar debe abrir el formulario de direccion:
+        solo es true para FALLIDO cuyo ultimo evento es FALLIDO por DIRECCION_ERRONEA y que aun se puede reasignar
+        (es false si el paquete ya tiene su reintento o el envio llego al maximo de 3).
+        El operador debe enviar una direccion corregida en POST /packages/{id}/retry.
+        Para el conductor siempre es false. No habilita editar el paquete original.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+      responses:
+        '200':
+          description: Detalle del paquete con historial
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  tracking_id:
+                    type: string
+                  requiere_corregir_direccion:
+                    type: boolean
+                    description: Indica que Reasignar exige corregir la direccion antes de crear el reintento. Es false si el paquete ya fue reasignado o llego al maximo de reintentos.
+                  reintentos_restantes:
+                    type: integer
+                    nullable: true
+                    minimum: 0
+                    maximum: 3
+                    description: >
+                      Solo para el operador. Reintentos que aun se pueden crear: 3 menos los reintentos previos del envio;
+                      0 si el destinatario lo RECHAZO o si el paquete ya tiene su reintento.
+                      Sirve para deshabilitar Reasignar sin esperar el 409.
+                    example: 2
+                  ya_reasignado:
+                    type: boolean
+                    description: >
+                      Solo para el operador. true si este paquete ya tiene su reintento (se creo otro paquete desde el).
+                      Distingue ese caso del de llegar al maximo de 3 reintentos, que tambien da reintentos_restantes = 0.
+                  reintento_tracking_id:
+                    type: string
+                    nullable: true
+                    description: Solo para el operador. Codigo de seguimiento del reintento ya creado; null si todavia no tiene.
+                    example: K7M2PQ9XWD
+                  fecha_estimada_entrega:
+                    type: string
+                    format: date-time
+                    description: Fecha de ingreso + 2 dias, en hora de Lima.
+                    example: '2026-10-26T10:00:00-05:00'
+                  sede:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                      nombre:
+                        type: string
+                  estado:
+                    type: object
+                    properties:
+                      codigo:
+                        type: string
+                      nombre:
+                        type: string
+                  destinatario:
+                    type: object
+                    properties:
+                      nombres:
+                        type: string
+                      dni:
+                        type: string
+                      celular:
+                        type: string
+                      correo:
+                        type: string
+                        nullable: true
+                  direccion:
+                    type: object
+                    properties:
+                      ubigeo:
+                        type: string
+                      distrito:
+                        type: string
+                      coordenadas:
+                        $ref: '#/components/schemas/MapPoint'
+                      tipo_via:
+                        type: string
+                      nombre_via:
+                        type: string
+                      numero:
+                        type: string
+                        nullable: true
+                      manzana:
+                        type: string
+                        nullable: true
+                      lote:
+                        type: string
+                        nullable: true
+                      referencia:
+                        type: string
+                        nullable: true
+                  medidas:
+                    type: object
+                    properties:
+                      peso_kg:
+                        type: number
+                      largo_cm:
+                        type: number
+                      ancho_cm:
+                        type: number
+                      alto_cm:
+                        type: number
+                  costo_estimado:
+                    type: string
+                    description: Solo para OPERADOR.
+                  vehiculo:
+                    type: object
+                    nullable: true
+                    description: Tipo de vehiculo del lote, disponible para OPERADOR y CONDUCTOR.
+                    properties:
+                      id:
+                        type: integer
+                        example: 1
+                      codigo:
+                        type: string
+                        example: MOTORIZADO
+                      nombre:
+                        type: string
+                        example: Motorizado
+                  remitente:
+                    type: object
+                    description: Solo para OPERADOR.
+                    properties:
+                      tipo_documento:
+                        type: string
+                      numero_documento:
+                        type: string
+                      nombres:
+                        type: string
+                      celular:
+                        type: string
+                      correo:
+                        type: string
+                        nullable: true
+                  lote:
+                    type: object
+                    nullable: true
+                    properties:
+                      id:
+                        type: integer
+                      codigo:
+                        type: string
+                      estado:
+                        type: string
+                      orden_parada:
+                        type: integer
+                        nullable: true
+                      conductor:
+                        type: object
+                        nullable: true
+                        properties:
+                          id:
+                            type: integer
+                          nombres:
+                            type: string
+                          placa:
+                            type: string
+                            nullable: true
+                  fecha_ingreso:
+                    type: string
+                    format: date-time
+                    example: '2026-10-24T00:00:00-05:00'
+                  historial:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        estado_anterior:
+                          type: string
+                          nullable: true
+                        estado_nuevo:
+                          type: string
+                        estado_nuevo_nombre:
+                          type: string
+                        fecha:
+                          type: string
+                          format: date-time
+                          example: '2026-10-24T10:30:00-05:00'
+                        usuario:
+                          type: object
+                          properties:
+                            nombres:
+                              type: string
+                            rol:
+                              type: string
+                        motivo_fallo:
+                          type: object
+                          nullable: true
+                          properties:
+                            codigo:
+                              type: string
+                            nombre:
+                              type: string
+                            detalle:
+                              type: string
+                              nullable: true
+                              description: Lo que escribio el conductor con el motivo Otros; null en los demas
+                        comentario:
+                          type: string
+                          nullable: true
+                        tiene_evidencia:
+                          type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: El paquete no existe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '422':
+          description: El id no es un entero positivo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /api/v1/packages/{id}/retry:
+    post:
+      tags: [Paquetes]
+      summary: Crear el reintento de un paquete FALLIDO
+      operationId: retryPackage
+      description: |
+        Solo OPERADOR de la sede del paquete, con el cambio inicial de password completado.
+        Crea un paquete nuevo (tracking, precio y lote nuevos) reutilizando el registro:
+        precio con la tarifa vigente y asignacion automatica de lote con Python.
+        Copia remitente, destinatario, direccion y medidas del paquete fallido; el cuerpo es
+        opcional para los motivos habituales y permite corregir la direccion y el celular del destinatario.
+        Si el ultimo evento es FALLIDO por DIRECCION_ERRONEA, exige un objeto direccion con
+        al menos un cambio real respecto al intento original; en ese caso solo admite direccion.
+        El frontend debe abrir el formulario de direccion al pulsar Reasignar y enviar una sola
+        peticion al confirmar. GET /packages/{id} devuelve requiere_corregir_direccion para decidirlo.
+        Valida la direccion con las mismas reglas del registro, incluido el distrito activo y el punto
+        dentro de Lima/Callao. lat y lng se envian juntas como numeros, o ambas null. Si cambia
+        la direccion fisica sin enviar coordenadas, descarta el punto anterior.
+        La correccion se aplica exclusivamente al nuevo intento. No modifica la direccion ni el
+        historial originales; si falla la validacion, cotizacion o asignacion, no guarda una correccion parcial.
+        Cada paquete admite un solo reintento propio; si el reintento tambien falla, se puede reintentar,
+        hasta un maximo de 3 reintentos por envio (el original mas 3 reintentos).
+        El paquete original se mantiene FALLIDO; el nuevo guarda su id en id_paquete_origen.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                direccion:
+                  $ref: '#/components/schemas/PackageAddressPatch'
+                destinatario:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    celular:
+                      type: string
+                      example: '998877665'
+            examples:
+              reasignacionDirecta:
+                summary: Otros motivos; sin correcciones
+                value: {}
+              direccionCorregida:
+                summary: Confirmacion del formulario para DIRECCION_ERRONEA
+                value:
+                  direccion:
+                    ubigeo_distrito: '150101'
+                    tipo_via: Jr.
+                    nombre_via: Ica
+                    numero: '172'
+                    referencia: Frente al parque
+                    lat: -12.046597
+                    lng: -77.032719
+      responses:
+        '201':
+          description: Reintento registrado como paquete nuevo
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/RegisterPackageResponse'
+                  - type: object
+                    properties:
+                      id_paquete_origen:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: El paquete no existe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '409':
+          description: |
+            reintento_no_permitido (el paquete no esta FALLIDO, el destinatario lo RECHAZO o el envio ya tuvo 3 reintentos),
+            reintento_existente (ya tiene un reintento) o registro_en_conflicto.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '422':
+          description: Id invalido, correcciones invalidas, direccion obligatoria por DIRECCION_ERRONEA o sin cambios reales
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: datos_invalidos
+                message: Revisa los campos del paquete
+                campos:
+                  direccion: Corrige la direccion antes de reasignar un paquete fallido por Direccion erronea
+        '503':
+          description: Cotizacion o asignacion no disponibles; no se guarda nada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /api/v1/batches:
+    get:
+      tags: [Lotes]
+      summary: Listar lotes
+      description: |
+        Requiere rol OPERADOR o CONDUCTOR.
+
+        - **Operador:** lotes de su sede (la sede sale de la sesion). Sin filtro `estado` devuelve todos los estados.
+        - **Conductor:** solo sus lotes. Sin filtro `estado` devuelve los Asignados y En Ruta.
+
+        Orden: los lotes `EN_PREPARACION` salen del mas antiguo al mas nuevo (es el que se despacha primero);
+        el resto, del mas nuevo al mas antiguo. Los lotes se crean solos al registrar un paquete y el conductor
+        se asigna al despachar.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: estado
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [EN_PREPARACION, ASIGNADO, EN_RUTA, CERRADO]
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Pagina de lotes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Filtro invalido (estado, page o size)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: El filtro estado debe ser EN_PREPARACION, ASIGNADO, EN_RUTA o CERRADO
+                error: filtro_invalido
+
+  /api/v1/batches/{id}:
+    get:
+      tags: [Lotes]
+      summary: Consultar un lote
+      description: |
+        Requiere rol OPERADOR o CONDUCTOR.
+
+        - **Operador** (solo lotes de su sede): resumen, progreso, paquetes, `version` y, si el lote esta
+          `EN_PREPARACION`, los conductores disponibles con su placa. Son los activos que manejan el mismo tipo de
+          vehiculo del lote y tienen menos de 3 lotes pendientes (Asignados o En Ruta); primero los que no estan
+          en ruta. No incluye datos personales del destinatario.
+        - **Conductor** (solo sus lotes): resumen, progreso y las paradas en orden de entrega, con destinatario y direccion.
+
+        Envie la `version` recibida al despachar.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: Detalle del lote (la forma depende del rol)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/BatchDetailOperatorResponse'
+                  - $ref: '#/components/schemas/BatchDetailDriverResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Lote de otra sede o de otro conductor, o rol sin permiso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No puede ver lotes de otra sede
+                error: sin_permisos
+        '404':
+          description: El lote no existe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: El lote no existe
+                error: lote_no_encontrado
+        '422':
+          description: Id invalido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: El id del lote no es valido
+                error: id_invalido
+
+  /api/v1/batches/{id}/dispatch:
+    post:
+      tags: [Lotes]
+      summary: Despachar un lote a un conductor
+      description: |
+        Requiere rol OPERADOR y un lote de su sede en estado `EN_PREPARACION`.
+
+        1. Lee el lote y pide a Python el orden de las paradas (vecino mas cercano desde la sede).
+           Si Python no responde (se reintenta una vez), el lote se despacha igual con las paradas en orden
+           de registro y la respuesta trae `ruta_optimizada: false`.
+        2. En una sola transaccion bloquea el lote, sus paquetes y el conductor, y revalida todo.
+        3. Guarda el conductor, el operador que despacha y la fecha; pasa el lote a `ASIGNADO` y sus paquetes a
+           `ASIGNADO` con su numero de parada; registra un evento de historial por paquete; incrementa `version`.
+
+        Si entra un paquete nuevo mientras se calcula la ruta, el despacho se repite (hasta 3 intentos) para que el
+        orden incluya todos los paquetes del lote.
+
+        El conductor debe estar activo, manejar el tipo de vehiculo del lote y tener menos de 3 lotes pendientes.
+        Antes de guardar se revalida que la suma de pesos actuales no supere la capacidad vigente
+        del tipo de vehiculo, dentro de la transaccion. El limite exacto se acepta.
+        Si se excede, responde 409 capacidad_excedida sin cambiar lote, paquetes ni historial.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchBatchRequest'
+            example:
+              id_conductor: 31
+              version: 0
+      responses:
+        '200':
+          description: Lote despachado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DispatchBatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Lote de otra sede, rol sin permiso o contrasena temporal sin cambiar
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: No puede despachar lotes de otra sede
+                error: sin_permisos
+        '404':
+          description: El lote no existe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: El lote no existe
+                error: lote_no_encontrado
+        '409':
+          description: |
+            Conflicto. `error` puede ser:
+            `lote_ya_despachado` (otro operador se adelanto; el mensaje nombra al operador y al conductor),
+            `version_desactualizada` (la version enviada no es la actual),
+            `lote_cambio` (el lote cambio durante el despacho y se agotaron los reintentos),
+            `capacidad_excedida` (el peso total supera la capacidad vigente del vehiculo),
+            `lote_vacio` o
+            `conductor_no_disponible` (inactivo o con 3 lotes pendientes).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                loteYaDespachado:
+                  value:
+                    message: Este lote ya fue despachado por Ana Torres a Luis Ramos
+                    error: lote_ya_despachado
+                conductorNoDisponible:
+                  value:
+                    message: El conductor ya no esta disponible
+                    error: conductor_no_disponible
+                capacidadExcedida:
+                  value:
+                    message: El peso total del lote supera la capacidad del vehiculo
+                    error: capacidad_excedida
+        '422':
+          description: |
+            Cuerpo o id invalidos (`campo_obligatorio`, `campo_invalido`, `id_invalido`) o conductor inexistente
+            o que no maneja el tipo de vehiculo del lote (`referencia_invalida`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: El conductor no maneja el tipo de vehiculo del lote
+                error: referencia_invalida
+
+  /api/v1/batches/{id}/start-route:
+    post:
+      tags: [Conductor]
+      summary: Iniciar la ruta de un lote asignado
+      operationId: startBatchRoute
+      description: |
+        Solo CONDUCTOR activo con el cambio inicial de password completado (HU-39 y HU-40).
+        No requiere cuerpo: el conductor se obtiene del JWT y el lote del path.
+        El lote debe pertenecerle, estar ASIGNADO y tener al menos un paquete;
+        todos sus paquetes deben estar ASIGNADOS. Conserva el orden de paradas del despacho.
+        Solo permite un lote EN_RUTA por conductor, incluso ante peticiones simultaneas.
+        Guarda estado, started_at, estados de paquetes e historial en una sola transaccion.
+        No consulta Python. Un segundo inicio no duplica eventos ni cambia la hora de salida.
+        El frontend debe pedir confirmacion antes de enviar la peticion.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: Lote y todos sus paquetes en ruta
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StartRouteResponse'
+        '400':
+          description: Salto de estado; el lote todavia esta EN_PREPARACION
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: transicion_invalida
+                message: El lote debe estar asignado antes de iniciar la ruta
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Rol no permitido, cambio de password pendiente o lote de otro conductor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El lote no existe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflicto; sin cambios ni historial parcial
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                otraRutaActiva:
+                  value:
+                    error: conductor_en_ruta
+                    message: Ya tiene otro lote en ruta
+                inicioRepetido:
+                  value:
+                    error: lote_ya_iniciado
+                    message: El lote ya inicio su ruta o esta cerrado
+                loteVacio:
+                  value:
+                    error: lote_vacio
+                    message: El lote no tiene paquetes asignados
+                paquetesInconsistentes:
+                  value:
+                    error: paquetes_no_asignados
+                    message: Todos los paquetes del lote deben estar asignados
+                bloqueoConcurrente:
+                  value:
+                    error: inicio_ruta_en_conflicto
+                    message: La ruta esta siendo modificada; vuelve a intentarlo
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/packages/{id}/evidence:
+    get:
+      tags: [Entregas]
+      summary: Consultar la foto privada de entrega
+      operationId: getPackageEvidence
+      description: |
+        HU-46. Solo ADMINISTRADOR u OPERADOR activo con el cambio inicial de password
+        completado. El administrador puede consultar cualquier sede; el operador,
+        exclusivamente paquetes de su sede (id_sede del usuario autenticado).
+        CONDUCTOR y clientes no tienen acceso, aunque el conductor haya subido la foto.
+        Solo hay evidencia disponible si el estado actual del paquete es ENTREGADO
+        y el ultimo evento ENTREGADO tiene una clave y un archivo privado disponible.
+        Ordena esos eventos por created_at e id descendentes; no recupera una foto
+        anterior cuando el ultimo evento de entrega carece de evidencia.
+        La evidencia sigue disponible despues de cerrar el lote.
+        Devuelve los bytes de la imagen JPEG/PNG, sin redirigir a una URL publica ni
+        exponer la evidencia_key, el nombre original o la ruta del archivo.
+        Tanto el exito como los errores llevan Cache-Control private, no-store,
+        Pragma no-cache, Vary Authorization y X-Content-Type-Options nosniff.
+        HEAD aplica los mismos permisos y cabeceras y devuelve un cuerpo vacio.
+        Las cabeceras condicionales no evitan la autenticacion ni generan respuestas 304.
+        No cambia estados, historial o archivos, ni consulta Python.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+      responses:
+        '200':
+          description: Foto privada de la entrega
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['private, no-store']
+            Content-Disposition:
+              description: Nombre generado por el servidor, sin la clave privada del archivo
+              schema:
+                type: string
+                example: 'inline; filename="evidencia-42.jpg"'
+            Content-Length:
+              schema:
+                type: integer
+                minimum: 1
+            X-Content-Type-Options:
+              schema:
+                type: string
+                enum: [nosniff]
+            Vary:
+              schema:
+                type: string
+                example: Authorization
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Rol no permitido, cambio inicial pendiente, operador sin sede o de otra sede
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Paquete inexistente o evidencia no disponible; estados distintos de ENTREGADO, sin foto o archivo ausente/invalido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                paqueteInexistente:
+                  value:
+                    error: paquete_no_encontrado
+                    message: El paquete no existe
+                sinEvidencia:
+                  value:
+                    error: evidencia_no_encontrada
+                    message: No hay evidencia disponible para este paquete
+        '422':
+          description: El id del paquete no es valido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: No se pudo consultar la evidencia; no se exponen detalles internos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Almacenamiento privado no disponible o archivo temporalmente ilegible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/packages/{id}/final-status:
+    post:
+      tags: [Entregas]
+      summary: Registrar entrega o fallo y cerrar automaticamente el lote
+      operationId: finalizePackage
+      description: |
+        HU-41 a HU-45. Solo el CONDUCTOR activo del lote, con el cambio inicial de
+        password completado. Tanto el lote como el paquete deben estar EN_RUTA.
+        ENTREGADO requiere una foto JPEG/PNG valida de hasta 5242880 bytes (5 MiB),
+        admite observacion opcional y no admite id_motivo. Se verifica el contenido
+        decodificando la imagen, sin confiar en nombre, extension o MIME declarados.
+        Una resolucion que exceda la memoria disponible del servidor se rechaza con 422;
+        el cliente debe reducir las dimensiones antes de reintentar.
+        FALLIDO requiere id_motivo del catalogo y observacion no vacia; no admite foto.
+        Con el motivo Otros (codigo OTRO) tambien requiere motivo_otro: lo que escribe el
+        conductor como motivo, de 5 a 255 caracteres. Con otro motivo, motivo_otro no se
+        admite; si llega vacio se ignora (campo oculto del formulario).
+        Las observaciones se recortan y admiten hasta 65535 bytes de texto UTF-8.
+        La foto se guarda fuera de public con una clave aleatoria privada.
+        Si falla el almacenamiento, no se cambia el estado ni se guarda historial.
+        Guarda estado e historial en una transaccion; cuando todos los paquetes son
+        ENTREGADO/FALLIDO, cierra el lote y guarda closed_at en esa misma transaccion.
+        Las peticiones simultaneas se serializan por lote. Un paquete finalizado
+        devuelve 409 ante cualquier nuevo intento, sin duplicar eventos o evidencias.
+        Fechas persistidas en UTC y devueltas en ISO 8601 con hora de Lima (-05:00).
+        No consulta Python. La confirmacion y compresion de fotos corresponden al frontend.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PackageId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              oneOf:
+                - type: object
+                  required: [estado, foto]
+                  not:
+                    required: [id_motivo]
+                  properties:
+                    estado:
+                      type: string
+                      enum: [ENTREGADO]
+                    foto:
+                      type: string
+                      format: binary
+                      description: JPEG o PNG real de hasta 5242880 bytes
+                    observacion:
+                      type: string
+                      description: Opcional, hasta 65535 bytes UTF-8
+                - type: object
+                  required: [estado, id_motivo, observacion]
+                  not:
+                    required: [foto]
+                  properties:
+                    estado:
+                      type: string
+                      enum: [FALLIDO]
+                    id_motivo:
+                      type: integer
+                      minimum: 1
+                      description: ID de GET /api/v1/failure-reasons o GET /api/v1/catalogs
+                    motivo_otro:
+                      type: string
+                      minLength: 5
+                      maxLength: 255
+                      description: Obligatorio solo si id_motivo es el motivo Otros (codigo OTRO)
+                      example: Edificio cerrado por fumigacion
+                    observacion:
+                      type: string
+                      minLength: 1
+                      description: Obligatoria y no vacia tras recortar espacios, hasta 65535 bytes UTF-8
+      responses:
+        '200':
+          description: Estado final e historial guardados; lote cerrado si ya no quedan pendientes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, tracking_id, estado, fecha, tiene_evidencia, lote]
+                properties:
+                  id:
+                    type: integer
+                  tracking_id:
+                    type: string
+                  estado:
+                    type: string
+                    enum: [ENTREGADO, FALLIDO]
+                  fecha:
+                    type: string
+                    format: date-time
+                  tiene_evidencia:
+                    type: boolean
+                  lote:
+                    type: object
+                    required: [id, estado, closed_at]
+                    properties:
+                      id:
+                        type: integer
+                      estado:
+                        type: string
+                        enum: [EN_RUTA, CERRADO]
+                      closed_at:
+                        type: string
+                        format: date-time
+                        nullable: true
+              example:
+                id: 42
+                tracking_id: RIVA-A1B2C3D4
+                estado: ENTREGADO
+                fecha: '2026-10-24T10:30:00-05:00'
+                tiene_evidencia: true
+                lote:
+                  id: 210
+                  estado: CERRADO
+                  closed_at: '2026-10-24T10:30:00-05:00'
+        '400':
+          description: El lote o el paquete no estan EN_RUTA
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Rol no permitido, cambio inicial pendiente o paquete ajeno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: El paquete no existe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Paquete ya finalizado o conflicto concurrente; sin duplicar historial
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Formulario, motivo o foto invalidos; imagen incompleta, demasiado grande o de otro formato
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: No se pudo confirmar el resultado; consultar el paquete antes de reintentar
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Almacenamiento privado o soporte de imagen no disponible; sin cambio de estado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/tracking/{trackingId}:
+    get:
+      tags: [Seguimiento]
+      summary: Consultar el seguimiento publico de un envio
+      operationId: getTracking
+      description: |
+        Publico, sin token. Devuelve solo estado, distrito y linea de tiempo; nunca datos del
+        destinatario, direccion exacta, remitente, costo, conductor ni comentarios.
+        En un fallo muestra el motivo generico del catalogo. Fechas en hora de Lima.
+        Limite de consultas por IP (por defecto 30 por minuto, TRACKING_RATE_LIMIT_PER_MINUTE);
+        tambien cuentan los codigos invalidos o inexistentes.
+      parameters:
+        - name: trackingId
+          in: path
+          required: true
+          description: 10 caracteres (2-9 y A-Z sin I ni O). Se aceptan minusculas.
+          schema:
+            type: string
+            example: KKPDAYMUAA
+      responses:
+        '200':
+          description: Seguimiento del envio
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracking_id:
+                    type: string
+                  estado:
+                    type: object
+                    properties:
+                      codigo:
+                        type: string
+                        enum: [EN_ALMACEN, ASIGNADO, EN_RUTA, ENTREGADO, FALLIDO]
+                      nombre:
+                        type: string
+                  destino:
+                    type: object
+                    properties:
+                      distrito:
+                        type: string
+                  fecha_ingreso:
+                    type: string
+                    example: '2026-10-23T10:50:35-05:00'
+                  fecha_despacho:
+                    type: string
+                    nullable: true
+                    description: Cuando se asigno su lote a un conductor; null mientras sigue en almacen.
+                    example: '2026-10-23T16:40:00-05:00'
+                  fecha_estimada_entrega:
+                    type: string
+                    description: Fecha de ingreso + 2 dias, en hora de Lima.
+                    example: '2026-10-25T10:50:35-05:00'
+                  linea_de_tiempo:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        estado:
+                          type: string
+                        nombre:
+                          type: string
+                        fecha:
+                          type: string
+                        motivo:
+                          type: string
+                          nullable: true
+                          example: Cliente ausente
+        '404':
+          description: No existe un envio con ese codigo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '422':
+          description: El codigo no tiene el formato de seguimiento
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '429':
+          description: Demasiadas consultas desde la misma IP
+          headers:
+            Retry-After:
+              description: Segundos que faltan para poder consultar de nuevo
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /api/v1/dashboard/metrics:
+    get:
+      tags: [Dashboard]
+      summary: Consultar las metricas del dashboard (Demo 4)
+      operationId: getDashboardMetrics
+      description: |
+        ADMINISTRADOR u OPERADOR con el cambio inicial de password completado.
+        - ADMINISTRADOR: sin id_sede ve todas las sedes (incluye ranking_sedes); con id_sede ve solo esa sede.
+        - OPERADOR: siempre ve su propia sede, tomada de la sesion; id_sede se ignora.
+        El periodo son dias completos de America/Lima (ambos incluidos, maximo 366 dias); la BD guarda UTC.
+        Los registrados se cuentan por fecha de ingreso; las entregas y fallos, por el dia en que el conductor los marco.
+        Porcentajes y horas con 1 decimal; null cuando no hay datos (el cliente muestra "-").
+        El conductor y el tipo de vehiculo de cada entrega son los del lote en que viajo el paquete.
+        Las fechas de respuesta van en ISO 8601 con offset -05:00.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DashboardDesde'
+        - $ref: '#/components/parameters/DashboardHasta'
+        - $ref: '#/components/parameters/DashboardSede'
+      responses:
+        '200':
+          description: Metricas del periodo
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/DashboardMetrics'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/DashboardInvalidParams'
+
+  /api/v1/dashboard/failed-deliveries:
+    get:
+      tags: [Dashboard]
+      summary: Listar todas las entregas fallidas del periodo (ventana "Ver todos")
+      operationId: listDashboardFailedDeliveries
+      description: |
+        Mismo rango de fechas y mismas reglas de sede que /dashboard/metrics.
+        Ordena del fallo mas reciente al mas antiguo, segun el momento en que el conductor lo marco.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DashboardDesde'
+        - $ref: '#/components/parameters/DashboardHasta'
+        - $ref: '#/components/parameters/DashboardSede'
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 8
+      responses:
+        '200':
+          description: Pagina de entregas fallidas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                          description: Id del paquete
+                        tracking_id:
+                          type: string
+                        destino:
+                          type: string
+                          description: Distrito de destino
+                        sede:
+                          type: string
+                        motivo:
+                          type: string
+                          nullable: true
+                          example: Cliente ausente
+                        motivo_codigo:
+                          type: string
+                          nullable: true
+                          enum: [CLIENTE_AUSENTE, DIRECCION_ERRONEA, RECHAZADO, OTRO]
+                        fecha_fallo:
+                          type: string
+                          format: date-time
+                          example: '2026-10-20T14:30:00-05:00'
+                  meta:
+                    type: object
+                    properties:
+                      page:
+                        type: integer
+                      per_page:
+                        type: integer
+                      total:
+                        type: integer
+                      total_pages:
+                        type: integer
+                      sede_nombre:
+                        type: string
+                        nullable: true
+                        description: null cuando el administrador consulta todas las sedes
+                      desde:
+                        type: string
+                        format: date
+                      hasta:
+                        type: string
+                        format: date
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/DashboardInvalidParams'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    DashboardDesde:
+      name: desde
+      in: query
+      required: true
+      description: Primer dia del periodo (inclusive), AAAA-MM-DD en America/Lima.
+      schema:
+        type: string
+        format: date
+        example: '2026-10-01'
+    DashboardHasta:
+      name: hasta
+      in: query
+      required: true
+      description: Ultimo dia del periodo (inclusive), AAAA-MM-DD en America/Lima. Maximo 366 dias desde "desde".
+      schema:
+        type: string
+        format: date
+        example: '2026-10-31'
+    DashboardSede:
+      name: id_sede
+      in: query
+      required: false
+      description: Solo ADMINISTRADOR. Sin este parametro se consultan todas las sedes. Para OPERADOR se ignora.
+      schema:
+        type: integer
+        minimum: 1
+    PackageId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+      description: Identificador del paquete
+    BatchId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+      description: Identificador del lote
+    TrackingId:
+      name: trackingId
+      in: path
+      required: true
+      schema:
+        type: string
+      description: CÃ³digo de seguimiento
+
+  responses:
+    DashboardInvalidParams:
+      description: Filtros invalidos (fechas ausentes o mal formadas, desde posterior a hasta, rango mayor a 366 dias, sede inexistente o paginacion fuera de rango)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: parametros_invalidos
+              message:
+                type: string
+                example: El rango de fechas no es valido
+              campos:
+                type: object
+                additionalProperties:
+                  type: string
+          example:
+            error: parametros_invalidos
+            message: El rango de fechas no es valido
+            campos:
+              desde: La fecha "desde" no puede ser posterior a "hasta"
+    BadRequest:
+      description: Solicitud invÃ¡lida
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Solicitud invÃ¡lida.
+            error: solicitud_invalida
+    Unauthorized:
+      description: Token invÃ¡lido, ausente o credenciales incorrectas
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Credenciales incorrectas
+            error: credenciales_incorrectas
+    Forbidden:
+      description: Acceso no autorizado o acciÃ³n no permitida
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Acceso no autorizado
+            error: acceso_no_autorizado
+    ValidationError:
+      description: Datos de entrada con formato invÃ¡lido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            message: Los datos enviados no son vÃ¡lidos.
+            error: validacion_fallida
+
+  schemas:
+    DashboardRate:
+      type: number
+      format: float
+      nullable: true
+      description: Porcentaje o promedio con 1 decimal; null cuando no hay datos.
+    DashboardShare:
+      type: object
+      properties:
+        cantidad:
+          type: integer
+        porcentaje:
+          type: number
+          format: float
+          description: Parte del total con 1 decimal; 0 cuando el total es 0.
+    DashboardDriver:
+      type: object
+      properties:
+        id_conductor:
+          type: integer
+        nombre:
+          type: string
+        tipo_vehiculo:
+          type: string
+          nullable: true
+          enum: [MOTORIZADO, AUTO, CAMION]
+        tipo_vehiculo_label:
+          type: string
+          nullable: true
+          example: Motorizado
+        placa:
+          type: string
+        entregas_qty:
+          type: integer
+    DashboardOperatorStats:
+      type: object
+      properties:
+        registrados:
+          type: integer
+          description: Paquetes que registro en el periodo.
+        bien_registrados_pct:
+          $ref: '#/components/schemas/DashboardRate'
+        errores_direccion_qty:
+          type: integer
+          description: De los paquetes que registro en el periodo, cuantos fallaron por direccion erronea.
+        entregas_exitosas_pct:
+          $ref: '#/components/schemas/DashboardRate'
+        tiempo_asignacion_horas:
+          $ref: '#/components/schemas/DashboardRate'
+    DashboardMetrics:
+      type: object
+      properties:
+        kpis:
+          type: object
+          properties:
+            paquetes_registrados:
+              type: integer
+            entregas_exitosas_pct:
+              $ref: '#/components/schemas/DashboardRate'
+            entregas_exitosas_qty:
+              type: integer
+            finalizados_qty:
+              type: integer
+              description: Entregados mas fallidos marcados en el periodo.
+            tiempo_promedio_horas:
+              $ref: '#/components/schemas/DashboardRate'
+        flujo_paquetes:
+          type: object
+          description: Paquetes registrados en el periodo segun su estado actual.
+          properties:
+            total:
+              type: integer
+            en_almacen:
+              $ref: '#/components/schemas/DashboardShare'
+            asignado:
+              $ref: '#/components/schemas/DashboardShare'
+            en_ruta:
+              $ref: '#/components/schemas/DashboardShare'
+            entregado:
+              $ref: '#/components/schemas/DashboardShare'
+            fallido:
+              $ref: '#/components/schemas/DashboardShare'
+        ranking_sedes:
+          type: array
+          description: Solo ADMINISTRADOR sin id_sede.
+          items:
+            type: object
+            properties:
+              id_sede:
+                type: integer
+              nombre_sede:
+                type: string
+              paquetes_registrados:
+                type: integer
+              entregas_exitosas_qty:
+                type: integer
+                description: Paquetes ENTREGADOS por la sede en el periodo (se envia aunque haya datos insuficientes).
+                example: 30
+              entregas_exitosas_pct:
+                $ref: '#/components/schemas/DashboardRate'
+              finalizados_qty:
+                type: integer
+              fallidos_qty:
+                type: integer
+              tiempo_promedio_horas:
+                $ref: '#/components/schemas/DashboardRate'
+              es_mas_baja:
+                type: boolean
+                description: Menor porcentaje de entregas exitosas entre las sedes con al menos 10 terminados; con empate, la de mas fallidos.
+              datos_insuficientes:
+                type: boolean
+                description: Menos de 10 paquetes terminados (entregados + fallidos) en el periodo. El porcentaje y las cantidades se envian igual.
+        fallidos_motivo:
+          type: object
+          properties:
+            total_fallidos:
+              type: integer
+            motivos:
+              type: array
+              description: Todos los motivos del catalogo, de mayor a menor cantidad.
+              items:
+                type: object
+                properties:
+                  codigo:
+                    type: string
+                    enum: [CLIENTE_AUSENTE, DIRECCION_ERRONEA, RECHAZADO, OTRO]
+                  motivo:
+                    type: string
+                    example: Cliente ausente
+                  cantidad:
+                    type: integer
+                  porcentaje:
+                    type: number
+                    format: float
+            direcciones_corregidas:
+              type: object
+              properties:
+                total_fallidos_direccion:
+                  type: integer
+                reintentados:
+                  type: integer
+                entregados:
+                  type: integer
+            ultimos_fallidos:
+              type: array
+              description: Los 3 fallos mas recientes del periodo.
+              items:
+                type: object
+                properties:
+                  id_paquete:
+                    type: integer
+                  tracking_id:
+                    type: string
+                  destino:
+                    type: string
+                  sede:
+                    type: string
+                  motivo:
+                    type: string
+                    nullable: true
+                  motivo_codigo:
+                    type: string
+                    nullable: true
+                  fecha:
+                    type: string
+                    format: date-time
+        top_conductores:
+          type: object
+          description: Top 5 por entregas. "todos" muestra el vehiculo actual del conductor; cada tipo usa el vehiculo del lote.
+          properties:
+            todos:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardDriver'
+            motorizado:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardDriver'
+            auto:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardDriver'
+            camion:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardDriver'
+        entregas_vehiculo:
+          type: object
+          properties:
+            total:
+              type: integer
+            motorizado:
+              $ref: '#/components/schemas/DashboardShare'
+            auto:
+              $ref: '#/components/schemas/DashboardShare'
+            camion:
+              $ref: '#/components/schemas/DashboardShare'
+        operadores:
+          type: array
+          description: Solo ADMINISTRADOR. Tabla completa; el cliente ordena, busca y pagina.
+          items:
+            allOf:
+              - type: object
+                properties:
+                  id_usuario:
+                    type: integer
+                  nombre:
+                    type: string
+                  sede:
+                    type: string
+              - $ref: '#/components/schemas/DashboardOperatorStats'
+        desempeno_operador:
+          description: Solo OPERADOR. Sus propios resultados.
+          allOf:
+            - $ref: '#/components/schemas/DashboardOperatorStats'
+        sede:
+          type: object
+          nullable: true
+          description: Sede consultada; null cuando el administrador ve todas las sedes.
+          properties:
+            id:
+              type: integer
+            nombre:
+              type: string
+    StartRouteResponse:
+      type: object
+      required: [id, codigo, estado, started_at, cantidad_paquetes]
+      properties:
+        id:
+          type: integer
+          example: 210
+        codigo:
+          type: string
+          example: L-ABC123
+        estado:
+          type: string
+          enum: [EN_RUTA]
+        started_at:
+          type: string
+          format: date-time
+          description: Hora de salida en ISO 8601 con zona horaria de Lima; se guarda en UTC.
+          example: '2026-10-24T10:30:00-05:00'
+        cantidad_paquetes:
+          type: integer
+          minimum: 1
+          example: 2
+
+    PackageAddressPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Campos parciales de direccion. lat y lng deben enviarse juntos.
+      properties:
+        ubigeo_distrito:
+          type: string
+          pattern: '^[0-9]{6}$'
+        tipo_via:
+          type: string
+          minLength: 1
+          maxLength: 20
+        nombre_via:
+          type: string
+          minLength: 1
+          maxLength: 120
+        numero:
+          type: string
+          nullable: true
+          maxLength: 10
+        manzana:
+          type: string
+          nullable: true
+          maxLength: 10
+        lote:
+          type: string
+          nullable: true
+          maxLength: 10
+        referencia:
+          type: string
+          nullable: true
+          maxLength: 255
+        lat:
+          type: number
+          nullable: true
+          minimum: -12.60
+          maximum: -11.50
+        lng:
+          type: number
+          nullable: true
+          minimum: -77.30
+          maximum: -76.55
+
+    RegisterPackageRequest:
+      type: object
+      additionalProperties: false
+      required: [remitente, destinatario, direccion, peso_kg, largo_cm, ancho_cm, alto_cm]
+      properties:
+        remitente:
+          type: object
+          additionalProperties: false
+          required: [tipo_documento, numero_documento, nombres, celular]
+          properties:
+            tipo_documento:
+              type: string
+              enum: [DNI, RUC]
+            numero_documento:
+              type: string
+              description: 8 digitos para DNI; 11 para RUC
+              example: '45678912'
+            nombres:
+              type: string
+              minLength: 1
+              maxLength: 150
+              description: Nombres o razon social
+            celular:
+              type: string
+              description: Celular peruano de 9 digitos; admite prefijo +51 y espacios
+              example: '+51 987654321'
+            correo:
+              $ref: '#/components/schemas/OptionalEmail'
+        destinatario:
+          type: object
+          additionalProperties: false
+          required: [nombres, dni, celular]
+          properties:
+            nombres:
+              type: string
+              minLength: 1
+              maxLength: 150
+            dni:
+              type: string
+              pattern: '^[0-9]{8}$'
+              example: '41234567'
+            celular:
+              type: string
+              example: '912345678'
+            correo:
+              $ref: '#/components/schemas/OptionalEmail'
+        direccion:
+          type: object
+          additionalProperties: false
+          required: [ubigeo_distrito, tipo_via, nombre_via]
+          properties:
+            ubigeo_distrito:
+              type: string
+              pattern: '^[0-9]{6}$'
+              example: '150122'
+            tipo_via:
+              type: string
+              minLength: 1
+              maxLength: 20
+              example: Av.
+            nombre_via:
+              type: string
+              minLength: 1
+              maxLength: 120
+            numero:
+              type: string
+              nullable: true
+              maxLength: 10
+            manzana:
+              type: string
+              nullable: true
+              maxLength: 10
+            lote:
+              type: string
+              nullable: true
+              maxLength: 10
+            referencia:
+              type: string
+              nullable: true
+              maxLength: 255
+            lat:
+              type: number
+              nullable: true
+              minimum: -12.6
+              maximum: -11.5
+              description: >-
+                Punto elegido en el mapa. Opcional, pero se envia junto con `lng`. Debe estar en
+                Lima Metropolitana o Callao; se guarda con 6 decimales. Sin punto, la ruta usa el
+                centroide del distrito.
+              example: -12.121234
+            lng:
+              type: number
+              nullable: true
+              minimum: -77.3
+              maximum: -76.55
+              example: -77.030987
+        peso_kg:
+          description: Entre 0.1 y 50 kg; hasta 2 decimales efectivos, sin redondeo silencioso
+          oneOf:
+            - type: number
+              minimum: 0.1
+              maximum: 50
+              multipleOf: 0.01
+            - type: string
+              pattern: '^[0-9]+(\.[0-9]+)?$'
+          example: 3
+        largo_cm:
+          $ref: '#/components/schemas/PackageDimension'
+        ancho_cm:
+          $ref: '#/components/schemas/PackageDimension'
+        alto_cm:
+          $ref: '#/components/schemas/PackageDimension'
+
+    OptionalEmail:
+      type: string
+      nullable: true
+      format: email
+      maxLength: 150
+      description: Opcional; se guarda en minusculas. Vacio equivale a no enviarlo.
+      example: maria@example.com
+
+    MapPoint:
+      type: object
+      nullable: true
+      description: Punto exacto elegido en el mapa; null si solo se registro el distrito.
+      properties:
+        lat:
+          type: number
+          example: -12.121234
+        lng:
+          type: number
+          example: -77.030987
+
+    PackageDimension:
+      description: Entre 10 y 150 cm; hasta 1 decimal efectivo, sin redondeo silencioso
+      oneOf:
+        - type: number
+          minimum: 10
+          maximum: 150
+          multipleOf: 0.1
+        - type: string
+          pattern: '^[0-9]+(\.[0-9]+)?$'
+      example: 30
+
+    RegisterPackageResponse:
+      type: object
+      required: [id, tracking_id, estado, fecha_ingreso, cotizacion, lote]
+      properties:
+        id:
+          type: integer
+        tracking_id:
+          type: string
+          description: Codigo aleatorio unico de 10 caracteres no ambiguos
+        estado:
+          type: string
+          enum: [EN_ALMACEN]
+        fecha_ingreso:
+          type: string
+          format: date-time
+          description: Fecha de registro en hora de Lima (-05:00); se almacena en UTC.
+          example: '2026-10-24T10:00:00-05:00'
+        fecha_estimada_entrega:
+          type: string
+          format: date-time
+          description: Fecha de registro + 2 dias (regla de entrega en 24 a 48 horas), en hora de Lima.
+          example: '2026-10-26T10:00:00-05:00'
+        cotizacion:
+          type: object
+          required: [id_tarifa, monto]
+          properties:
+            id_tarifa:
+              type: integer
+            monto:
+              type: number
+        lote:
+          type: object
+          required: [id, codigo, estado, id_tipo_vehiculo, vehiculo, zona]
+          properties:
+            id:
+              type: integer
+            codigo:
+              type: string
+            estado:
+              type: string
+              enum: [EN_PREPARACION]
+            id_tipo_vehiculo:
+              type: integer
+            vehiculo:
+              type: string
+            zona:
+              type: string
+        asignacion_respaldo:
+          type: boolean
+          description: true si Python no respondio y el lote lo asigno el respaldo FIFO de PHP.
+          example: false
+        correo_enviado:
+          type: object
+          description: >
+            Envio del codigo de seguimiento por correo, despues de guardar el paquete.
+            true = enviado, false = fallo el envio (el registro igual queda guardado),
+            null = esa persona no tiene correo.
+          properties:
+            remitente:
+              type: boolean
+              nullable: true
+            destinatario:
+              type: boolean
+              nullable: true
+          example: { remitente: true, destinatario: null }
+
+    AddressSuggestion:
+      type: object
+      properties:
+        etiqueta: { type: string, example: 'Avenida Caminos del Inca 1250, Santiago de Surco' }
+        tipo_via:
+          type: string
+          nullable: true
+          enum: [Av., Jr., Calle, Psje., Carretera]
+          description: null si la calle no empieza con un tipo de via conocido
+        nombre_via: { type: string, nullable: true, example: Caminos del Inca }
+        numero: { type: string, nullable: true, example: '1250' }
+        ubigeo_distrito: { type: string, example: '150140' }
+        distrito: { type: string, example: Santiago de Surco }
+        lat: { type: number, example: -12.133404 }
+        lng: { type: number, example: -76.98329 }
+
+    LoginRequest:
+      type: object
+      required: [correo, password]
+      properties:
+        correo:
+          type: string
+          format: email
+          example: operador@ejemplo.com
+        password:
+          type: string
+          format: password
+          example: ClaveTemporal2026@
+        recaptcha_token:
+          type: string
+          maxLength: 8192
+          description: Token de la casilla reCAPTCHA v2 (grecaptcha.getResponse()). Obligatorio solo con RECAPTCHA_ENABLED=true.
+          example: 03AFcWeA6...
+
+    GoogleLoginRequest:
+      type: object
+      required: [id_token]
+      properties:
+        id_token:
+          type: string
+          maxLength: 8192
+          description: ID token (JWT) que Google Identity Services entrega al front (credential).
+          example: eyJhbGciOiJSUzI1NiIsImtpZCI6Ij...
+
+    LoginResponse:
+      type: object
+      required: [token, token_type, expires_at, user]
+      properties:
+        token:
+          type: string
+          description: JWT emitido para autenticaciÃ³n.
+        token_type:
+          type: string
+          example: Bearer
+        expires_at:
+          type: string
+          format: date-time
+          example: "2026-10-06T12:00:00-05:00"
+        user:
+          $ref: '#/components/schemas/User'
+
+    ChangePasswordRequest:
+      type: object
+      required: [password_nuevo]
+      properties:
+        password_actual:
+          type: string
+          format: password
+          description: Obligatoria solo si debe_cambiar_password es false en la base de datos. Ignorada en el primer cambio obligatorio.
+          example: ClaveTemporal2026@
+        password_nuevo:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          description: Debe cumplir PasswordPolicy y ser diferente de la clave almacenada.
+          example: NuevaClaveSegura2026#
+
+    ChangePasswordResponse:
+      type: object
+      required: [message, token, token_type, expires_at]
+      properties:
+        message:
+          type: string
+          example: ContraseÃ±a actualizada exitosamente
+        token:
+          type: string
+          description: Nuevo JWT emitido para reemplazar el anterior.
+        token_type:
+          type: string
+          example: Bearer
+        expires_at:
+          type: string
+          format: date-time
+          example: "2026-10-06T12:00:00-05:00"
+
+    PasswordResetRequest:
+      type: object
+      required: [correo]
+      properties:
+        correo:
+          type: string
+          format: email
+          maxLength: 150
+          example: ana.perez@ejemplo.com
+
+    PasswordResetConfirmRequest:
+      type: object
+      required: [token, password_nuevo]
+      properties:
+        token:
+          type: string
+          description: Token hexadecimal de 64 caracteres recibido por correo.
+        password_nuevo:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          example: NuevaClaveSegura2026#
+
+    CreateUserRequest:
+      type: object
+      required: [nombres, correo, rol]
+      properties:
+        nombres:
+          type: string
+          maxLength: 150
+          example: Carlos Mendoza
+        correo:
+          type: string
+          format: email
+          maxLength: 150
+          example: carlos.mendoza@ejemplo.com
+        rol:
+          type: string
+          enum: [ADMINISTRADOR, OPERADOR, CONDUCTOR]
+          example: OPERADOR
+        dni:
+          type: string
+          maxLength: 8
+          nullable: true
+          example: '12345678'
+        telefono:
+          type: string
+          maxLength: 20
+          nullable: true
+          example: '+51987654321'
+        id_sede:
+          type: integer
+          nullable: true
+          example: 1
+        id_tipo_vehiculo:
+          type: integer
+          nullable: true
+          example: 1
+
+    CreateUserResponse:
+      type: object
+      required: [id, nombres, correo, rol, correo_enviado]
+      properties:
+        id:
+          type: integer
+          example: 5
+        nombres:
+          type: string
+          example: Carlos Mendoza
+        correo:
+          type: string
+          format: email
+          example: carlos.mendoza@ejemplo.com
+        rol:
+          type: string
+          enum: [ADMINISTRADOR, OPERADOR, CONDUCTOR]
+          example: OPERADOR
+        correo_enviado:
+          type: boolean
+          description: Indica si el correo con las credenciales temporales fue entregado exitosamente.
+          example: true
+
+    ChangeUserStatusRequest:
+      type: object
+      required: [activo]
+      properties:
+        activo:
+          type: boolean
+          example: false
+
+    ChangeUserStatusResponse:
+      type: object
+      required: [message, user]
+      properties:
+        message:
+          type: string
+          example: Usuario desactivado exitosamente.
+        user:
+          $ref: '#/components/schemas/User'
+
+    User:
+      type: object
+      required: [id, nombres, correo, rol]
+      properties:
+        id:
+          type: integer
+          example: 1
+        nombres:
+          type: string
+          example: Administrador Principal
+        correo:
+          type: string
+          format: email
+          example: admin@ejemplo.com
+        rol:
+          type: string
+          enum: [ADMINISTRADOR, OPERADOR, CONDUCTOR]
+          example: ADMINISTRADOR
+        dni:
+          type: string
+          nullable: true
+          example: '12345678'
+        telefono:
+          type: string
+          nullable: true
+          example: '+51999999999'
+        id_sede:
+          type: integer
+          nullable: true
+          example: 1
+        sede_nombre:
+          type: string
+          nullable: true
+          example: Sede Central Lima
+        id_tipo_vehiculo:
+          type: integer
+          nullable: true
+          example: null
+        tipo_vehiculo:
+          type: string
+          nullable: true
+          example: null
+        activo:
+          type: boolean
+          example: true
+        debe_cambiar_password:
+          type: boolean
+          example: false
+        sede:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: integer
+            nombre:
+              type: string
+
+    UserResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+
+    UserListItem:
+      allOf:
+        - $ref: '#/components/schemas/User'
+
+    UserListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserListItem'
+
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          example: OperaciÃ³n realizada exitosamente
+
+    QuoteRequest:
+      type: object
+      required: [ubigeo_destino, peso_kg, largo_cm, ancho_cm, alto_cm]
+      properties:
+        ubigeo_destino:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: UBIGEO del distrito de destino (debe existir y estar activo).
+          example: "150140"
+        peso_kg:
+          type: number
+          minimum: 0.1
+          maximum: 50
+          description: Peso real en kg, con hasta 2 decimales.
+          example: 25
+        largo_cm:
+          type: number
+          minimum: 10
+          maximum: 150
+          description: Largo en cm, con hasta 1 decimal.
+          example: 12
+        ancho_cm:
+          type: number
+          minimum: 10
+          maximum: 150
+          example: 30
+        alto_cm:
+          type: number
+          minimum: 10
+          maximum: 150
+          example: 20
+
+    PublicQuoteRequest:
+      description: Igual que QuoteRequest mas la sede de origen, porque el cliente no tiene sesion.
+      allOf:
+        - $ref: '#/components/schemas/QuoteRequest'
+        - type: object
+          required: [id_sede]
+          properties:
+            id_sede:
+              type: integer
+              minimum: 1
+              description: Sede donde el cliente dejara su paquete (debe existir y estar activa). Tambien se acepta como texto numerico.
+              example: 1
+
+    QuoteResponse:
+      type: object
+      properties:
+        peso_volumetrico_kg:
+          type: number
+          example: 1.44
+        peso_facturable_kg:
+          type: number
+          example: 25
+        zona_origen:
+          type: string
+          example: NORTE
+        zona_destino:
+          type: string
+          example: SUR
+        factor:
+          type: number
+          example: 1.5
+        tarifa_base_kg:
+          type: number
+          example: 2.5
+        monto:
+          type: number
+          description: Monto en soles, redondeado a 2 decimales.
+          example: 93.75
+        sede_origen:
+          type: object
+          properties:
+            id:
+              type: integer
+              example: 1
+            nombre:
+              type: string
+              example: Sede Norte
+
+    BatchSummary:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 210
+        codigo:
+          type: string
+          example: L-1A2B3C4D5E6F70
+        estado:
+          type: string
+          enum: [EN_PREPARACION, ASIGNADO, EN_RUTA, CERRADO]
+        version:
+          type: integer
+          description: Se incrementa al despachar. Se envia en el despacho.
+          example: 0
+        sede:
+          type: object
+          properties:
+            id:
+              type: integer
+              example: 1
+            nombre:
+              type: string
+              example: Sede Norte
+        zona_destino:
+          type: object
+          properties:
+            id:
+              type: integer
+              example: 3
+            codigo:
+              type: string
+              example: SUR
+            nombre:
+              type: string
+              example: Sur
+        vehiculo:
+          type: object
+          properties:
+            id:
+              type: integer
+              example: 1
+            codigo:
+              type: string
+              example: MOTORIZADO
+            nombre:
+              type: string
+              example: Motorizado
+        cantidad_paquetes:
+          type: integer
+          example: 4
+        peso_total_kg:
+          type: number
+          example: 8.5
+        conductor:
+          type: object
+          nullable: true
+          description: null mientras el lote esta en preparacion.
+          properties:
+            id:
+              type: integer
+              example: 31
+            nombres:
+              type: string
+              example: Juan Perez
+            placa:
+              type: string
+              nullable: true
+              example: AB5555
+        created_at:
+          type: string
+          format: date-time
+          description: Hora de Lima.
+          example: "2026-10-21T08:00:00-05:00"
+        despachado_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    BatchListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchSummary'
+        meta:
+          type: object
+          properties:
+            page:
+              type: integer
+              example: 1
+            size:
+              type: integer
+              example: 20
+            total:
+              type: integer
+              example: 5
+            total_pages:
+              type: integer
+              example: 1
+
+    BatchProgress:
+      type: object
+      properties:
+        total:
+          type: integer
+          example: 4
+        por_estado:
+          type: object
+          description: Cantidad de paquetes por estado.
+          properties:
+            EN_ALMACEN:
+              type: integer
+            ASIGNADO:
+              type: integer
+            EN_RUTA:
+              type: integer
+            ENTREGADO:
+              type: integer
+            FALLIDO:
+              type: integer
+
+    BatchDetailOperatorResponse:
+      allOf:
+        - $ref: '#/components/schemas/BatchSummary'
+        - type: object
+          properties:
+            progreso:
+              $ref: '#/components/schemas/BatchProgress'
+            paquetes:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  tracking_id:
+                    type: string
+                  estado:
+                    type: string
+                    example: EN_ALMACEN
+                  orden_parada:
+                    type: integer
+                    nullable: true
+                  distrito:
+                    type: object
+                    properties:
+                      ubigeo:
+                        type: string
+                        example: "150122"
+                      nombre:
+                        type: string
+                        example: Miraflores
+                  peso_kg:
+                    type: number
+                    example: 2
+                  lado_mayor_cm:
+                    type: number
+                    example: 30
+                  fecha_ingreso:
+                    type: string
+                    format: date-time
+            conductores_disponibles:
+              type: array
+              description: Solo se llena si el lote esta EN_PREPARACION.
+              items:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  nombres:
+                    type: string
+                  placa:
+                    type: string
+                    nullable: true
+                  lotes_pendientes:
+                    type: integer
+                    example: 1
+                  en_ruta:
+                    type: boolean
+
+    BatchDetailDriverResponse:
+      allOf:
+        - $ref: '#/components/schemas/BatchSummary'
+        - type: object
+          properties:
+            progreso:
+              $ref: '#/components/schemas/BatchProgress'
+            paradas:
+              type: array
+              description: Paradas en orden de entrega.
+              items:
+                type: object
+                properties:
+                  orden:
+                    type: integer
+                    example: 1
+                  id_paquete:
+                    type: integer
+                  tracking_id:
+                    type: string
+                  estado:
+                    type: string
+                    example: ASIGNADO
+                  distrito:
+                    type: object
+                    properties:
+                      ubigeo:
+                        type: string
+                      nombre:
+                        type: string
+                  destinatario:
+                    type: object
+                    properties:
+                      nombres:
+                        type: string
+                      dni:
+                        type: string
+                      celular:
+                        type: string
+                  direccion:
+                    type: object
+                    properties:
+                      tipo_via:
+                        type: string
+                      nombre_via:
+                        type: string
+                      numero:
+                        type: string
+                        nullable: true
+                      manzana:
+                        type: string
+                        nullable: true
+                      lote:
+                        type: string
+                        nullable: true
+                      referencia:
+                        type: string
+                        nullable: true
+                  coordenadas:
+                    $ref: '#/components/schemas/MapPoint'
+
+    DispatchBatchRequest:
+      type: object
+      required: [id_conductor, version]
+      properties:
+        id_conductor:
+          type: integer
+          minimum: 1
+          example: 31
+        version:
+          type: integer
+          minimum: 0
+          description: Version del lote tal como la devolvio la consulta.
+          example: 0
+
+    DispatchBatchResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 210
+        codigo:
+          type: string
+        estado:
+          type: string
+          example: ASIGNADO
+        version:
+          type: integer
+          example: 1
+        ruta_optimizada:
+          type: boolean
+          description: false si Python no respondio y las paradas quedaron en orden de registro.
+          example: true
+        conductor:
+          type: object
+          properties:
+            id:
+              type: integer
+            nombres:
+              type: string
+            placa:
+              type: string
+              nullable: true
+        despachado_por:
+          type: object
+          properties:
+            id:
+              type: integer
+            nombres:
+              type: string
+        despachado_at:
+          type: string
+          format: date-time
+        paradas:
+          type: array
+          items:
+            type: object
+            properties:
+              orden:
+                type: integer
+                example: 1
+              id_paquete:
+                type: integer
+              tracking_id:
+                type: string
+              distrito:
+                type: object
+                properties:
+                  ubigeo:
+                    type: string
+                  nombre:
+                    type: string
+
+    ErrorResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          example: Mensaje descriptivo del error
+        error:
+          type: string
+          example: codigo_error

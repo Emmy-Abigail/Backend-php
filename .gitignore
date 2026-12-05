@@ -2,4 +2,6 @@
 .env
 .DS_Store
 *.log
-composer.lock
+*.pdf
+*.md
+/var/evidence/
